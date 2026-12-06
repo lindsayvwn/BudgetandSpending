@@ -22,7 +22,7 @@ from tracker.detect import refresh_subscriptions
 from tracker.migrate import migrate_and_check
 from tracker.rules import default_rules_path, load_categories, load_hidden_categories, load_rules
 from tracker.insights_page import show_insights
-from tracker.rules_tab import show_rules_tab
+from tracker.rules_tab import show_categories, show_rules_tab, show_saved_toast
 from tracker.scroll import keep_scroll
 try:
     from tracker.grid import show_grid
@@ -41,8 +41,12 @@ COMPANIES_PATH = companies_path(DEFAULT_RAW_PATH)
 st.set_page_config(page_title="Spending Tracker", layout="wide")
 st.title("Spending Tracker")
 
+# The sidebar has fixed slots, so what changes in one (a message after an upload) doesn't
+# redraw the other (and close Your categories).
+sidebar_upload, sidebar_categories = st.sidebar.container(), st.sidebar.container()
+
 # --- Upload ----------------------------------------------------------------
-with st.sidebar:
+with sidebar_upload:
     st.header("Add a statement")
     companies = load_companies(COMPANIES_PATH)
     add_new = "➕ Add new…"
@@ -129,6 +133,10 @@ page = st.segmented_control("Page", PAGES, default="Data", key="page", label_vis
 
 with st.sidebar:
     keep_scroll(page)  # a save redraws the page; this keeps you where you were
+with sidebar_categories:
+    st.divider()
+    show_categories(raw, rules, RULES_PATH)
+show_saved_toast()
 
 if page == "Rules & merchants":
     show_rules_tab(raw, rules, RULES_PATH)

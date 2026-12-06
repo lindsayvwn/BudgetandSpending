@@ -2,7 +2,7 @@
 
 PRESET_CATEGORIES are the standard ones. Your statements add their own (Chase
 writes Shopping, Travel and so on), and you can add more. Any of them can be
-removed from the pick lists in the app (Rules & merchants page, Your categories);
+removed from the pick lists in the app (Your categories, in the sidebar);
 removed ones are listed in your rules file under "hidden_categories", so they
 stay off GitHub.
 """

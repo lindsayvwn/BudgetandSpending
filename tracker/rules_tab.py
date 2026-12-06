@@ -194,6 +194,7 @@ def _save_and_reload(
     not_merchants: list[str] | None = None,
     renamed: tuple[list[str], str] | None = None,
     ignored: dict | None = None,
+    source: str = "",
 ) -> None:
     """Save, re-apply the rules to the master file and redraw. The step before can be undone once.
 
@@ -225,6 +226,7 @@ def _save_and_reload(
     _bump("rules_editor_version")
     st.session_state["rules_message"] = message
     st.session_state["rules_message_new"] = True
+    st.session_state["rules_message_from"] = source
     st.rerun()
 
 
@@ -239,17 +241,20 @@ def _show_message_and_undo(rules_path: Path) -> None:
     message = st.session_state.get("rules_message")
     if not message:
         return
-    if st.session_state.pop("rules_message_new", False):
-        st.toast(message)  # you're probably scrolled down, away from the box at the top
     undo = st.session_state.get("rules_undo")
     cols = slot.columns([5, 1])
     cols[0].success(message)
     if undo and cols[1].button("Undo", help="Put things back the way they were before this change"):
-        if undo.get("renamed"):
-            set_override(*undo["renamed"])
-        _save_and_reload(undo["rules"], rules_path, f"Undid: {undo['what']}", undo["rejected"],
-                         undo["categories"], undoable=False, hidden=undo.get("hidden"),
-                         not_merchants=undo.get("not_merchants"), ignored=undo.get("ignored"))
+        _undo(rules_path, undo)
+
+
+def _undo(rules_path: Path, undo: dict) -> None:
+    if undo.get("renamed"):
+        set_override(*undo["renamed"])
+    _save_and_reload(undo["rules"], rules_path, f"Undid: {undo['what']}", undo["rejected"],
+                     undo["categories"], undoable=False, hidden=undo.get("hidden"),
+                     not_merchants=undo.get("not_merchants"), ignored=undo.get("ignored"),
+                     source=st.session_state.get("rules_message_from", ""))
 
 
 HOW_IT_WORKS = """
@@ -299,8 +304,15 @@ HOW_IT_WORKS = """
 """
 
 
-def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, custom: list[str]) -> None:
-    """Every category in the pick lists, in one place, each removable unless a rule or merchant uses it."""
+def show_saved_toast() -> None:
+    """After a save, the message also pops up in the corner, wherever you are on the page."""
+    if st.session_state.pop("rules_message_new", False) and st.session_state.get("rules_message"):
+        st.toast(st.session_state["rules_message"])
+
+
+def show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> None:
+    """Every category in the pick lists, for the sidebar: add, rename, and remove unless a rule sets it."""
+    custom = load_categories(rules_path)
     hidden = load_hidden_categories(rules_path)
     statement = raw["category"].fillna("").astype(str) if not raw.empty else pd.Series(dtype=str)
     picked = raw["category_override"].fillna("").astype(str) if not raw.empty else pd.Series(dtype=str)
@@ -308,42 +320,50 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
     standard = {c.casefold() for c in PRESET_CATEGORIES}
     yours = {c.casefold() for c in custom}
     names = visible_categories(hidden, custom, [r["category"] for r in rules], statement, picked)
+
+    def save(message: str, **changes) -> None:
+        _save_and_reload(changes.pop("rules", rules), rules_path, message, source="categories", **changes)
+
     # The label stays the same when a category is added or removed, so the section stays open.
     with st.expander("Your categories"):
-        st.caption(f"{len(names)} categories.")
+        if st.session_state.get("rules_message_from") == "categories" and st.session_state.get("rules_message"):
+            st.success(st.session_state["rules_message"])
+            undo = st.session_state.get("rules_undo")
+            if undo and st.button("Undo", key="categories_undo",
+                                  help="Put things back the way they were before this change"):
+                _undo(rules_path, undo)
         st.caption(
-            "Every category in the Category lists on this page and the master sheet: the "
-            "standard ones, the ones from your statements (like Shopping from a Chase file) and the ones you added. "
-            "Rename changes it everywhere: in your rules and merchants, and on transactions where you picked it "
-            "by hand. Remove takes it out of those lists; a category can't be removed while a rule (or merchant) "
-            "sets it. Categories that come from your statements can't be renamed, because the statement's text "
-            "stays the same. Saved in your rules file, never on GitHub."
+            f"{len(names)} categories: the standard ones, the ones from your statements (like Shopping from a Chase "
+            "file) and the ones you added. Click the pencil to rename one (it changes in your rules and on transactions "
+            "you picked it for) or remove it (not while a rule sets it). Saved on your computer, never on GitHub."
         )
         with st.form("add_category", clear_on_submit=True, border=False):
-            cols = st.columns([4, 1])
-            new = cols[0].text_input("New category", placeholder="Mom's Wifi", label_visibility="collapsed")
-            if cols[1].form_submit_button("Add category") and new.strip():
+            new = st.text_input("New category", placeholder="Mom's Wifi", label_visibility="collapsed")
+            if st.form_submit_button("Add category") and new.strip():
                 name = " ".join(new.split())
                 hidden_match = next((h for h in hidden if h.casefold() == name.casefold()), None)
                 if hidden_match:
-                    _save_and_reload(rules, rules_path, f"Brought back the category {hidden_match}.",
-                                     hidden=[h for h in hidden if h != hidden_match])
+                    save(f"Brought back the category {hidden_match}.", hidden=[h for h in hidden if h != hidden_match])
                 elif name.casefold() in {c.casefold() for c in names}:
                     st.info(f"{name} is already a category.")
                 else:
-                    _save_and_reload(rules, rules_path, f"Added the category {name}.", categories=custom + [name])
+                    save(f"Added the category {name}.", categories=custom + [name])
 
         for name in names:
             key = name.casefold()
             kind = "Standard" if key in standard else "Yours" if key in yours else (
                 "From statements" if key in statement_counts else "Picked on transactions")
-            cols = st.columns([3, 1, 1, 2])
-            cols[0].write(name)
-            cols[1].caption(kind)
-            if kind != "From statements":
-                with cols[2].popover("Rename"):
+            users = category_users(name, rules)
+            used = ", ".join(users[:3]) + (f" and {len(users) - 3} more" if len(users) > 3 else "")
+            cols = st.columns([4, 1], vertical_alignment="center")
+            in_use = f" · {len(users)} rule{'s' if len(users) != 1 else ''}" if users else ""
+            cols[0].markdown(f"{name}  \n:gray[{kind}{in_use}]")
+            with cols[1].popover("", icon=":material/edit:", help=f"Rename or remove {name}"):
+                if kind == "From statements":
+                    st.caption("Comes from your statements, so it can't be renamed: the statement's text stays the same.")
+                else:
                     with st.form(f"rename_cat_{name}", border=False):
-                        to = st.text_input("New name", value=name, key=f"rename_to_{name}")
+                        to = st.text_input("Rename to", value=name, key=f"rename_to_{name}")
                         if st.form_submit_button("Rename", type="primary"):
                             to = " ".join(to.split())
                             if to and to != name:
@@ -351,21 +371,17 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
                                 new_rules, new_custom, new_hidden = rename_category(name, to, rules, custom, hidden)
                                 ids = rename_override(name, to)
                                 note = f" It was merged with the existing {to}." if merged else ""
-                                _save_and_reload(new_rules, rules_path, f"Renamed the category {name} to {to}.{note}",
-                                                 categories=new_custom, hidden=new_hidden, renamed=(ids, name))
-            users = category_users(name, rules)
-            if users:
-                shown = ", ".join(users[:3]) + (f" and {len(users) - 3} more" if len(users) > 3 else "")
-                cols[3].caption(f"Used by {shown}")
-                continue
-            if cols[3].button("Remove", key=f"remove_cat_{name}",
-                              help=f"{statement_counts[key]} transaction(s) keep it from the statement until you "
-                              "change them" if key in statement_counts else None):
-                _save_and_reload(
-                    rules, rules_path, f"Removed the category {name}.",
-                    categories=[c for c in custom if c.casefold() != key],
-                    hidden=hidden + [name] if key not in yours or key in standard or key in statement_counts else hidden,
-                )
+                                save(f"Renamed the category {name} to {to}.{note}", rules=new_rules,
+                                     categories=new_custom, hidden=new_hidden, renamed=(ids, name))
+                if users:
+                    st.caption(f"Can't remove it while it's used by {used}.")
+                elif st.button("Remove", key=f"remove_cat_{name}",
+                               help=f"{statement_counts[key]} transaction(s) keep it from the statement until you "
+                               "change them" if key in statement_counts else None):
+                    save(f"Removed the category {name}.",
+                         categories=[c for c in custom if c.casefold() != key],
+                         hidden=hidden + [name] if key not in yours or key in standard or key in statement_counts
+                         else hidden)
         if hidden:
             st.caption("Removed: " + ", ".join(sorted(hidden, key=str.lower))
                        + ". Type one in the box above and click Add category to bring it back.")
@@ -653,7 +669,6 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
 
     with st.expander("How it works", expanded=False):
         st.markdown(HOW_IT_WORKS)
-    _show_categories(raw, rules, rules_path, custom)
     show_not_merchants(rules, not_merchants, save)
     _show_rejected(raw, rules, rules_path, rejected)
     _show_dismissed(rules, rules_path)
