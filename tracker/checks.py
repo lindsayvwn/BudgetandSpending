@@ -92,3 +92,148 @@ def merge_names(rules: list[dict], old: str, new: str) -> list[dict]:
     """Rules that set merchant `old` now set `new`."""
     old, new = old.upper(), new.upper()
     return [{**r, "merchant": new} if clean_rule(r)["merchant"] == old else r for r in rules]
+
+
+# --- Rows that say the same thing ------------------------------------------------
+
+
+def _agree(a: str, b: str) -> bool:
+    return not a or not b or a.casefold() == b.casefold()
+
+
+def _covers(wide: dict, narrow: dict) -> bool:
+    """Every text of `narrow` contains a text of `wide`, so `wide` matches all it matches (by Description)."""
+    from .rules import patterns
+
+    w, n = patterns(wide), patterns(narrow)
+    return bool(w and n) and all(any(p in q for p in w) for q in n)
+
+
+def _related(a: dict, b: dict) -> bool:
+    if (a["min_amount"], a["max_amount"]) != (b["min_amount"], b["max_amount"]):
+        return False  # different amounts are different things, like apartment vs car insurance
+    if a["match"] != b["match"] or not (_agree(a["category"], b["category"]) and _agree(a["merchant"], b["merchant"])):
+        return False
+    if a["merchant"] and a["merchant"] == b["merchant"]:
+        return True
+    ab, ba = _covers(a, b), _covers(b, a)
+    if ab and ba:  # the same text
+        return True
+    if not (ab or ba):
+        return False
+    wide, narrow = (a, b) if ab else (b, a)
+    # A narrower row that sets something the wider one doesn't is a deliberate exception
+    # (AMAZON PRIME → Subscription inside AMAZON), not a duplicate.
+    return all(wide[f] for f in ("category", "merchant") if narrow[f])
+
+
+def duplicate_groups(rules: list[dict]) -> list[list[str]]:
+    """Groups of rule ids that could be one row: same merchant, or one's text covers the other's,
+    with no Merchant or Category that disagrees and the same amount limits. Biggest first."""
+    # Found subscriptions still waiting for Confirm or Reject are left out until you decide.
+    rules = [r for r in (clean_rule(r) for r in rules) if is_usable(r) and r["confirmed"]]
+    parent = {r["id"]: r["id"] for r in rules}
+
+    def find(i: str) -> str:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(rules):
+        for b in rules[i + 1:]:
+            if _related(a, b):
+                parent[find(a["id"])] = find(b["id"])
+    groups: dict[str, list[str]] = {}
+    for r in rules:
+        groups.setdefault(find(r["id"]), []).append(r["id"])
+    found = [g for g in groups.values() if len(g) > 1]
+    # A group whose rows disagree with each other (through a third row) isn't safe to merge.
+    by_id = {r["id"]: r for r in rules}
+    ok = []
+    for g in found:
+        cats = {by_id[i]["category"].casefold() for i in g} - {""}
+        names = {by_id[i]["merchant"] for i in g} - {""}
+        if len(cats) <= 1 and len(names) <= 1:
+            ok.append(g)
+    return sorted(ok, key=len, reverse=True)
+
+
+def merge_rules(rules: list[dict], ids: list[str]) -> tuple[list[dict], list[str]]:
+    """Fold the rules `ids` into one, at the place of the highest of them.
+
+    Keeps every text (dropping ones a shorter text already covers), the Merchant and Category,
+    and all price history. Conditions that differ between them (company, dates) are dropped so
+    the merged row still covers everything each one did. The subscription details (status,
+    tracking) come from the found subscription with the latest start. Returns (rules, detected
+    keys of the rows folded away, to remember as rejected so they aren't suggested again).
+    """
+    from .rules import join_patterns, patterns
+
+    rules = [clean_rule(r) for r in rules]
+    group = [r for r in rules if r["id"] in set(ids)]
+    if len(group) < 2:
+        return rules, []
+    keeper = max(group, key=lambda r: (bool(r["price_history"]) or r["source"] == "detected", r["start"] or "",
+                                       bool(r["merchant"])))
+    texts: list[str] = []
+    for r in group:
+        for part in r["pattern"].split("|"):
+            part = part.strip()
+            if part and " ".join(part.split()).lower() not in {" ".join(t.split()).lower() for t in texts}:
+                texts.append(part)
+    norm = {t: " ".join(t.split()).lower() for t in texts}
+    texts = [t for t in texts if not any(o != norm[t] and o in norm[t] for o in norm.values())]
+
+    def same(field: str):
+        values = {r[field] for r in group}
+        return values.pop() if len(values) == 1 else ""
+
+    starts, ends = [r["start"] for r in group], [r["end"] for r in group]
+    history: dict[str, float] = {}
+    for r in sorted(group, key=lambda r: r["id"] == keeper["id"]):  # the keeper's price wins on the same date
+        for e in r["price_history"]:
+            history[e["date"]] = e["amount"]
+    notes = []
+    for r in group:
+        if r["notes"] and r["notes"] not in notes:
+            notes.append(r["notes"])
+    merged = clean_rule({
+        **keeper,
+        "name": next((r["merchant"] for r in group if r["merchant"]), "") or keeper["name"],
+        "pattern": join_patterns(texts),
+        "merchant": next((r["merchant"] for r in group if r["merchant"]), ""),
+        "category": next((r["category"] for r in group if r["category"]), ""),
+        "company": same("company"),
+        "classification": same("classification"),
+        "start": None if None in starts else min(starts),
+        "end": None if None in ends else max(ends),
+        "price_history": [{"date": d, "amount": a} for d, a in sorted(history.items())],
+        "notes": "; ".join(notes),
+        "confirmed": True,
+    })
+    first = min(i for i, r in enumerate(rules) if r["id"] in set(ids))
+    out = [r for i, r in enumerate(rules) if r["id"] not in set(ids) or i == first]
+    out = [merged if r["id"] in set(ids) else r for r in out]
+    dropped = [r["detected_key"] for r in group if r["detected_key"] and r["detected_key"] != keeper["detected_key"]]
+    return out, dropped
+
+
+def merge_effect(rows: pd.DataFrame, rules: list[dict], ids: list[str]) -> int:
+    """How many transactions would get a different Merchant or Category if `ids` were merged."""
+    from .rules import rule_field
+
+    rules = [clean_rule(r) for r in rules]
+    group = [r for r in rules if r["id"] in set(ids)]
+    merged, _ = merge_rules(rules, ids)
+    new = next(r for r in merged if r["id"] in set(ids))
+    mask = pd.Series(False, index=rows.index)
+    for r in group + [new]:
+        mask |= _rule_mask(r, rows)
+    sub = rows[mask]
+    if sub.empty:
+        return 0
+    changed = pd.Series(False, index=sub.index)
+    for field in ("merchant", "category"):
+        changed |= rule_field(sub, rules, field).str.casefold() != rule_field(sub, merged, field).str.casefold()
+    return int(changed.sum())

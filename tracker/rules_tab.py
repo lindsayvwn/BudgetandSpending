@@ -11,7 +11,7 @@ import streamlit as st
 from .categories import PRESET_CATEGORIES, category_users, rename_category, visible_categories
 from .detect import describe, update_rules_from_data
 from .master import build_master, master_rows, rebuild_master, rename_override, set_override
-from .checks import rule_overlaps
+from .checks import duplicate_groups, merge_effect, merge_rules, rule_overlaps
 from .merchant_inbox import show_lookalikes, show_merchants_by_category, show_needs_merchant, show_not_merchants
 from .rules import (
     MATCH_TYPES,
@@ -379,6 +379,53 @@ def _show_rejected(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejec
                 _save_and_reload(restored, rules_path, f"Restored {merchant}.{note}", remaining)
 
 
+def _describe_rule(r: dict) -> str:
+    parts = [r["merchant"] or "(no merchant)", f"“{r['pattern'] or 'Classification ' + r['classification']}”",
+             r["category"] or "(no category)"]
+    if r["company"]:
+        parts.append(f"only {r['company']}")
+    if r["start"] or r["end"]:
+        parts.append(f"{r['start'] or '…'} to {r['end'] or '…'}")
+    if r["source"] == "detected":
+        parts.append("found subscription" + (f", {len(r['price_history'])} prices" if r["price_history"] else ""))
+    return " · ".join(parts)
+
+
+def _show_duplicates(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejected: list[str]) -> None:
+    """Rows that say the same thing, with a button to fold each group into one."""
+    groups = duplicate_groups(rules)
+    if not groups:
+        return
+    rows = master_rows(raw)
+    by_id = {r["id"]: r for r in rules}
+    effects = [merge_effect(rows, rules, g) for g in groups]
+    with st.expander(f"Possible duplicates ({len(groups)})", expanded=True):
+        st.caption(
+            "These rows set the same Merchant, or one's text covers the other's, and nothing they set disagrees. "
+            "Often one is a subscription the app found and one is a merchant you saved. Merge folds each group "
+            "into one row: every text, the Merchant and Category, and all price history are kept. Differing "
+            "company or date limits are dropped, so the row covers everything each one did."
+        )
+        safe = [g for g, n in zip(groups, effects) if n == 0]
+        if len(safe) > 1 and st.button(f"Merge all {len(safe)} that change no transactions", type="primary"):
+            new, dropped = rules, []
+            for g in safe:
+                new, gone = merge_rules(new, g)
+                dropped += gone
+            _save_and_reload(new, rules_path, f"Merged {len(safe)} groups of duplicate rows.", rejected + dropped)
+        for n, (g, effect) in enumerate(zip(groups, effects)):
+            members = [by_id[i] for i in g]
+            name = next((r["merchant"] for r in members if r["merchant"]), "") or members[0]["pattern"]
+            cols = st.columns([5, 2])
+            cols[0].markdown(f"**{name}**, {len(g)} rows:  \n" + "  \n".join("- " + _describe_rule(r) for r in members))
+            cols[0].caption("No transaction changes." if effect == 0 else
+                            f"Merging changes the Merchant or Category of {effect} transaction(s), because the "
+                            "merged row drops a company or date limit.")
+            if cols[1].button("Merge into one row", key=f"merge_dupes_{n}_{g[0]}"):
+                new, dropped = merge_rules(rules, g)
+                _save_and_reload(new, rules_path, f"Merged {len(g)} rows into one for {name}.", rejected + dropped)
+
+
 def _counts(master: pd.DataFrame | None) -> dict[str, int]:
     """Transactions each rule sets the Category or the Merchant of."""
     if master is None:
@@ -425,6 +472,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     with st.container():
         if master is not None:
             show_lookalikes(master, rules, save)
+            _show_duplicates(raw, rules, rules_path, rejected)
     f1, f2, f3, f4 = st.columns([3, 2, 2, 2])
     search = f1.text_input("Filter", placeholder="Search merchant, text, name, notes", key="rules_filter_text")
     pick_cats = f2.multiselect(

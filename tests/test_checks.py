@@ -54,3 +54,34 @@ def test_merchant_rules_overlap_only_with_rules_that_set_a_merchant():
         {"Used": "VERIZON", "Also matches": "VERIZON WIFI", "Rows": 1, "Example": "VERIZON WIRELESS",
          "Same result": False}
     ]
+
+
+def test_duplicate_rows_are_found_and_merged_keeping_price_history():
+    from tracker.checks import duplicate_groups, merge_effect, merge_rules
+
+    rules = [
+        clean_rule({"id": "old", "pattern": "WDRL-ACH COMCAST", "category": "Utilities", "company": "Bank Account",
+                    "start": "2024-07-22", "end": "2025-05-20", "source": "detected", "detected_key": "Bank Account|WDRL-ACH COMCAST",
+                    "price_history": [{"date": "2024-07-22", "amount": 80}]}),
+        clean_rule({"id": "new", "pattern": "Comcast", "category": "Utilities", "merchant": "COMCAST", "company": "Bank Account",
+                    "start": "2025-12-11", "source": "detected", "detected_key": "Bank Account|COMCAST",
+                    "price_history": [{"date": "2025-12-11", "amount": 95}]}),
+        clean_rule({"id": "m", "pattern": "COMCAST | COMCAST-XFINITY", "merchant": "COMCAST", "category": "Utilities"}),
+        # A narrower row that sets something more is an exception, not a duplicate.
+        clean_rule({"id": "prime", "pattern": "AMAZON PRIME", "category": "Subscription"}),
+        clean_rule({"id": "amzn", "pattern": "AMAZON", "merchant": "AMAZON"}),
+        # Different amounts are different things.
+        clean_rule({"id": "apt", "pattern": "Commerce Insurance", "category": "Insurance", "min_amount": 14, "max_amount": 25}),
+        clean_rule({"id": "car", "pattern": "Commerce Insurance", "category": "Insurance", "min_amount": 86, "max_amount": 152}),
+    ]
+    assert duplicate_groups(rules) == [["old", "new", "m"]]
+    merged, dropped = merge_rules(rules, ["old", "new", "m"])
+    one = merged[0]
+    assert len(merged) == 5 and one["id"] == "new"
+    assert (one["pattern"], one["merchant"], one["category"], one["company"]) == ("Comcast", "COMCAST", "Utilities", "")
+    assert one["start"] is None and [e["amount"] for e in one["price_history"]] == [80, 95]
+    assert dropped == ["Bank Account|WDRL-ACH COMCAST"]
+    rows = pd.DataFrame({"description": ["WDRL-ACH COMCAST 1", "COMCAST-XFINITY 2"], "source": "Bank Account",
+                         "transaction_date": ["2024-08-01", "2025-07-01"], "amount": ["-80", "-90"], "classification": ""})
+    # Before: row 2 got Utilities from the merchant row; after: from the merged one. Nothing changes.
+    assert merge_effect(rows, rules, ["old", "new", "m"]) == 0

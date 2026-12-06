@@ -224,6 +224,21 @@ to keep a rule exactly as you set it.
 
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 
+### Possible duplicates
+
+Above the table, **Possible duplicates** lists rows that could be one: they set
+the same Merchant, or one's text covers the other's (`WDRL-ACH COMCAST` is
+covered by `Comcast`), with the same amount limits and nothing they set
+disagreeing. Usually one is a subscription the app found and one is a merchant
+you saved. **Merge into one row** keeps every text (dropping ones a shorter
+text covers), the Merchant and Category, and all price history. Company or
+date limits that differ are dropped, so the merged row covers everything each
+one did. Each group says whether merging changes any transaction, and **Merge
+all** does the ones that change none. A narrower row that sets something the
+wider one doesn't (`AMAZON PRIME` → Subscription inside `AMAZON`) is a
+deliberate exception and isn't listed. Found subscriptions waiting for Confirm
+or Reject aren't listed either.
+
 ### When two rows match the same transaction
 
 Rows with an amount limit are tried first, then rows on the Description, then
