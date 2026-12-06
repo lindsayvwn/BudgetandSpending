@@ -13,6 +13,7 @@ Two files live in the data/ folder:
 A third file, rules.json, holds your spending rules (see rules.py). Category
 on the master sheet is your hand-picked category if you chose one, otherwise
 the first matching rule's category, otherwise the statement's own category.
+Merchant is the first matching rule's merchant.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 
 from .importers import BANK_SOURCE, RAW_COLUMNS
-from .rules import default_rules_path, load_merchants, load_rules, match_rules, rule_categories, rule_field
+from .rules import default_rules_path, load_rules, match_rules, rule_categories, rule_field
 from .spending import match_credits_to_sales
 
 # Card rows that make it onto the master sheet (see spending.py for the rules).
@@ -93,30 +94,53 @@ def master_rows(raw: pd.DataFrame) -> pd.DataFrame:
     return checked[keep]
 
 
-def automatic_category(rows: pd.DataFrame, rules: list[dict] | None, merchants: list[dict] | None = None) -> pd.Series:
-    """The Category a row gets without a hand-picked one.
-
-    A rule's Category first, then the merchant's default Category (Merchants tab), then the statement's.
-    """
-    from .merchants import merchant_categories
-
+def automatic_category(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
+    """The Category a row gets without a hand-picked one: the first matching rule's, else the statement's."""
     from_rule = rule_categories(rows, rules)
-    from_merchant = merchant_categories(rows, merchants) if merchants else pd.Series("", index=rows.index)
     statement = rows["category"].fillna("").astype(str)
-    return from_rule.where(from_rule != "", from_merchant.where(from_merchant != "", statement))
+    return from_rule.where(from_rule != "", statement)
+
+
+_MASTER_CACHE: dict[tuple, pd.DataFrame] = {}
+
+
+def _cache_key(raw: pd.DataFrame, rules, with_rule: bool) -> tuple:
+    import json
+
+    raw_hash = int(pd.util.hash_pandas_object(raw, index=False).sum()) if len(raw) else 0
+    extra = json.dumps(rules or [], sort_keys=True, default=str)
+    return (raw_hash, tuple(raw.columns), len(raw), extra, with_rule)
 
 
 def build_master(
     raw: pd.DataFrame,
     rules: list[dict] | None = None,
     with_rule: bool = False,
-    merchants: list[dict] | None = None,
 ) -> pd.DataFrame:
     """Build the master sheet. The index is each row's id, for saving edits.
 
-    With `with_rule`, a last column "Rule" holds the id of the rule that set
-    each row's Category ("" when none did). It is for the app, not the file.
+    With `with_rule`, last columns "Rule" and "Merchant rule" hold the id of the
+    rule that set each row's Category and Merchant ("" when none did). They are
+    for the app, not the file.
+
+    The same inputs give the same sheet, so recent results are kept and reused:
+    the app asks for it several times on every click.
     """
+    key = _cache_key(raw, rules, with_rule)
+    if key in _MASTER_CACHE:
+        return _MASTER_CACHE[key].copy()
+    master = _build_master(raw, rules, with_rule)
+    if len(_MASTER_CACHE) >= 8:
+        _MASTER_CACHE.pop(next(iter(_MASTER_CACHE)))
+    _MASTER_CACHE[key] = master
+    return master.copy()
+
+
+def _build_master(
+    raw: pd.DataFrame,
+    rules: list[dict] | None,
+    with_rule: bool,
+) -> pd.DataFrame:
     rows = master_rows(raw)
     dates = pd.to_datetime(rows["transaction_date"])
     override = rows["category_override"].fillna("").astype(str).str.strip()
@@ -133,8 +157,8 @@ def build_master(
             "Outgoing": outgoing.round(2),
             "Incoming": incoming.round(2),
             "Remuneration": "",
-            "Category": override.where(override != "", automatic_category(rows, rules, merchants)),
-            "Merchant": _merchant_column(rows, rules, merchants),
+            "Category": override.where(override != "", automatic_category(rows, rules)),
+            "Merchant": rule_field(rows, rules, "merchant") if len(rows) else "",
             "Notes": rows["notes"].fillna(""),
             "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
             "Classification": rows["classification"].fillna(""),
@@ -144,21 +168,11 @@ def build_master(
     if with_rule:
         matched = match_rules(rows, rules)
         master["Rule"] = matched.where(override == "", "").values
-        columns.append("Rule")
+        master["Merchant rule"] = match_rules(rows, rules, needs="merchant").values
+        columns += ["Rule", "Merchant rule"]
     master.index = rows["id"].values
     master.index.name = "id"
     return master.sort_values("Date", ascending=False, kind="stable")[columns]
-
-
-def _merchant_column(rows: pd.DataFrame, rules: list[dict] | None, merchants: list[dict] | None):
-    """A spending rule's "Set Merchant to" first, then the Merchants tab's mappings."""
-    if not len(rows):
-        return ""
-    from_rule = rule_field(rows, rules, "merchant")
-    from .merchants import merchant_names
-
-    mapped = merchant_names(rows, merchants)
-    return from_rule.where(from_rule != "", mapped).values
 
 
 def _rules_path(raw_path: Path, rules_path: Path | None) -> Path:
@@ -172,8 +186,7 @@ def _rules_for(raw_path: Path, rules_path: Path | None) -> list[dict]:
 def _save(raw: pd.DataFrame, raw_path: Path, master_path: Path, rules: list[dict], rules_path: Path | None = None) -> None:
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     raw.sort_values(["transaction_date", "source"], ascending=[False, True]).to_csv(raw_path, index=False)
-    merchants = load_merchants(_rules_path(raw_path, rules_path))
-    build_master(raw, rules, merchants=merchants).to_csv(master_path, index=False)
+    build_master(raw, rules).to_csv(master_path, index=False)
 
 
 def rebuild_master(
@@ -227,8 +240,7 @@ def save_edits(
     ids = [i for i in edited_master.index if i in raw.index]
     edits = edited_master.loc[ids]
     category = edits["Category"].fillna("").astype(str).str.strip()
-    merchants = load_merchants(_rules_path(raw_path, rules_path))
-    automatic = automatic_category(raw.loc[ids].reset_index(), rules, merchants).values
+    automatic = automatic_category(raw.loc[ids].reset_index(), rules).values
     raw.loc[ids, "category_override"] = category.where(category.values != automatic, "").values
     raw.loc[ids, "notes"] = edits["Notes"].fillna("").astype(str).values
     _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path, rules, rules_path)

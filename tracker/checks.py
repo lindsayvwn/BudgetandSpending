@@ -1,11 +1,10 @@
-"""Safety checks: rules or merchant patterns that catch the same rows, and look-alike merchant names.
+"""Safety checks: rules that catch the same rows, and look-alike merchant names.
 
-When two rules match the same transaction only one is used:
-rules with an amount limit are tried first, then rules on the Description,
-then rules on Classification alone; within each group the rule higher in the
-table wins. For merchant names a rule's "Set Merchant to" wins over the
-Merchants tab, and within the Merchants tab the entry listed first wins.
-These checks list every such overlap so nothing is decided silently.
+Category and Merchant are each set by one rule per transaction: the first
+matching rule that sets it. Rules with an amount limit are tried first, then
+rules on the Description, then rules on Classification alone; within each
+group the rule higher in the table wins. These checks list every overlap so
+nothing is decided silently.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ from difflib import SequenceMatcher
 
 import pandas as pd
 
-from .merchants import add_mapping, clean_merchant
 from .rules import _rule_mask, checking_order, clean_rule, is_usable
 
 OVERLAP_COLUMNS = ["Used", "Also matches", "Rows", "Example", "Same result"]
@@ -31,9 +29,11 @@ def _label(rule: dict) -> str:
 
 
 def rule_overlaps(rows: pd.DataFrame, rules: list[dict], only: str | None = None) -> pd.DataFrame:
-    """Pairs of rules that both match some rows. "Used" is the rule that wins.
+    """Pairs of rules that both match some rows and set the same field. "Used" is the rule that wins.
 
-    With `only` (a rule id), just the pairs involving that rule.
+    A rule that only sets a Merchant and one that only sets a Category don't compete (both
+    are used), so they aren't listed. "Same result" is True when the two agree on every
+    field both set. With `only` (a rule id), just the pairs involving that rule.
     """
     if rows.empty:
         return pd.DataFrame(columns=OVERLAP_COLUMNS)
@@ -47,46 +47,21 @@ def rule_overlaps(rows: pd.DataFrame, rules: list[dict], only: str | None = None
             second = ordered[j]
             if only and only not in (first["id"], second["id"]):
                 continue
+            shared = [f for f in ("category", "merchant") if first[f] and second[f]]
+            if not shared:
+                continue
             both = masks[i] & masks[j]
             if both.any():
-                same = (first["category"], first["merchant"]) == (second["category"], second["merchant"]) or (
-                    first["category"] == second["category"] and not second["merchant"]
-                )
                 out.append(
                     {
                         "Used": _label(first),
                         "Also matches": _label(second),
                         "Rows": int(both.sum()),
                         "Example": str(rows.loc[both, "description"].iloc[0]),
-                        "Same result": same,
+                        "Same result": all(first[f].casefold() == second[f].casefold() for f in shared),
                     }
                 )
     return pd.DataFrame(out, columns=OVERLAP_COLUMNS)
-
-
-def merchant_overlaps(rows: pd.DataFrame, merchants: list[dict]) -> pd.DataFrame:
-    """Pairs of Merchants-tab entries with different names that match the same rows."""
-    items = [clean_merchant(m) for m in merchants if m.get("name") and m.get("pattern")]
-    if rows.empty or not items:
-        return pd.DataFrame(columns=OVERLAP_COLUMNS[:4])
-    as_rules = [clean_rule({"pattern": m["pattern"], "category": "x"}) for m in items]
-    masks = _masks(rows, as_rules)
-    out = []
-    for i in range(len(items)):
-        for j in range(i + 1, len(items)):
-            if items[i]["name"] == items[j]["name"]:
-                continue
-            both = masks[i] & masks[j]
-            if both.any():
-                out.append(
-                    {
-                        "Used": items[i]["name"],
-                        "Also matches": items[j]["name"],
-                        "Rows": int(both.sum()),
-                        "Example": str(rows.loc[both, "description"].iloc[0]),
-                    }
-                )
-    return pd.DataFrame(out, columns=OVERLAP_COLUMNS[:4])
 
 
 def _letters(name: str) -> str:
@@ -113,18 +88,7 @@ def similar_names(names: list[str], counts: dict[str, int] | None = None) -> lis
     return pairs
 
 
-def merge_names(merchants: list[dict], rules: list[dict], old: str, new: str) -> tuple[list[dict], list[dict]]:
-    """Fold merchant `old` into `new`: its patterns move over and rules that set it now set `new`."""
+def merge_names(rules: list[dict], old: str, new: str) -> list[dict]:
+    """Rules that set merchant `old` now set `new`."""
     old, new = old.upper(), new.upper()
-    merchants = [clean_merchant(m) for m in merchants]
-    kept = [m for m in merchants if m["name"] != old]
-    target = next((m for m in kept if m["name"] == new), None)
-    for m in merchants:
-        if m["name"] == old:
-            # Keep the right name's default Category; take the misspelled one's only if it had none.
-            category = "" if target and target["category"] else m["category"]
-            for pattern in m["pattern"].split("|"):
-                if pattern.strip():
-                    kept = add_mapping(kept, new, pattern.strip(), category)
-    rules = [{**r, "merchant": new} if clean_rule(r)["merchant"] == old else r for r in rules]
-    return kept, rules
+    return [{**r, "merchant": new} if clean_rule(r)["merchant"] == old else r for r in rules]

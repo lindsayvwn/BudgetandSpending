@@ -57,34 +57,85 @@ rather than editing the CSV in Excel.
 | Classification | Blank | Classification |
 
 The standard categories (Gas, Paycheck, Subscription, Utilities) live in
-`tracker/categories.py`. On the Spending Rules tab, **Your categories** lists
+`tracker/categories.py`. On the Rules & merchants page, **Your categories** lists
 every category in the pick lists once: the standard ones, the ones your
 statements bring in (like Shopping or Travel from a Chase file), the ones
 picked on transactions and the ones you added. Any of them can be removed, but only when no rule
-and no merchant's Default Category uses it. The list says which rule or merchant
-is using it. A removed standard category is saved in `rules.json` (so it stays
+sets it. The list says which rule is using it. A removed standard category is saved in `rules.json` (so it stays
 off GitHub), and typing its name in Add category brings it back.
 
-`data/rules.json` also holds your merchant names, and `data/companies.json`
-holds the companies you added in the sidebar.
+`data/rules.json` also holds your merchants (they are rules too, see below),
+and `data/companies.json` holds the companies you added in the sidebar.
 
 The `data/` folder is in `.gitignore`, so your transactions, spending rules,
 merchants and companies never get committed.
 
-## Spending rules
+## Rules & merchants
 
-The quickest way to make a rule is the **Add a rule** box on the Spending
-Rules tab: pick (or type) what the Description looks like, optionally limit
-the amount or company, then choose the Category and, if you like, the
-Merchant to set. A preview lists the matching transactions before you click
-**Add rule**. For example, Description contains `DEPOSIT - ACH ACME` sets
-Category **Paycheck** (so the rows move to the Income tab) and Merchant
-**ACME Corp**.
+The app has two pages, **Spending** and **Rules & merchants**, picked at the
+top. Only the page you're on is drawn, so clicks stay quick.
 
-The **Spending Rules** tab lets you set a Category automatically, for example
-"Description contains HULU means Subscription" or "Description contains SHELL
-means Gas". Rules are saved in `data/rules.json` and applied every time you
-open the app, after every upload, and whenever you save a rule.
+**Rules & merchants** is one list for everything the app fills in by itself.
+Each row says: when the Description contains this text, set the **Merchant**
+and/or the **Category**. For example, Description contains `VZWRLSS` →
+Merchant **VERIZON**, Category **Phone**. (It's called Merchant, not Company,
+because the Company column already means the card or account a row came from.)
+Rows are saved in `data/rules.json` and applied every time you open the app,
+after every upload, and whenever you save.
+
+* A row can set just a Merchant, just a Category, or both. Merchant and
+  Category are worked out separately: a transaction's Merchant comes from the
+  first row that matches it and sets a Merchant, and its Category from the
+  first row that matches it and sets a Category (see *When two rows match the
+  same transaction* below).
+* The table shows **Merchant**, **Description contains**, **Category** and
+  **Rows** (how many transactions it sets). Turn on **More options** for
+  everything else below: rule name, match type, Classification, company,
+  amounts, dates, status, prices and Auto-track.
+* **Sort** is *Merchant A–Z* or *Priority* (the order rows are tried in).
+  Sorting only changes what you see.
+* **Add a rule with conditions** builds a row step by step: pick (or type)
+  what the Description looks like, optionally limit the amount, company or
+  Classification, then set the Merchant and/or Category. A preview lists the
+  matching transactions before you click **Add rule**. For example,
+  Description contains `DEPOSIT - ACH ACME` sets Merchant **ACME CORP** and
+  Category **Paycheck** (so the rows move to the Income tab).
+
+### Needs a merchant
+
+At the top of the page, **Needs a merchant** (with a filter box) lists
+descriptions that no row gives a merchant yet, grouped by how they start, with
+a suggested name (for example `WDRL-POS AMZN Mktp US` → AMAZON).
+
+* Pick **Save merchant** in the Action column, after fixing the name or
+  shortening *Description contains* if you like, and optionally a Category.
+  **Fill in all suggestions** picks an Action for every row at once. Nothing
+  saves until you click **Save choices**, and **Undo** takes the whole batch back.
+* Saving a merchant that already has a plain row (Description contains, no
+  other conditions) adds the text to that row instead of making a second one.
+* Rows that aren't a store, like `Check #166` or a transfer, get a hint. Pick
+  **Not a merchant** and they stop showing up. The **Not a merchant** list at
+  the bottom of the page can be edited.
+* Picking rows only redraws this box, not the whole page.
+
+Merchant names are saved in capitals, so `Exxon` becomes `EXXON` and one
+business is always spelled one way. A name that looks like a misspelling of
+another (`EXON` next to `EXXON`) gets a warning and a **Merge** button.
+
+**Merchants by category** (read only): pick a category to see which
+merchants' transactions land in it on the master sheet, with the number of
+transactions and Outgoing and Incoming totals.
+
+### Moving from the old Merchants tab
+
+Before December 2026 merchants had their own tab and list. The first time you
+open this version, each old merchant entry becomes a row (Description contains
+its text → its Merchant and Default Category). A copy of your rules file from
+before is saved as `data/rules.backup-<date>-<time>.json`, and the app checks
+that every transaction keeps the same Merchant and Category and shows any that
+didn't.
+
+### Conditions (More options)
 
 * **Match** is `contains`, `starts with` or `exact`. Upper and lower case don't matter.
 * **Pattern** can hold several, separated by `|`, to match any of them:
@@ -99,7 +150,7 @@ open the app, after every upload, and whenever you save a rule.
   both to 19.99 to match exactly $19.99. Rules with an amount are checked
   before rules without one, so "Verizon, 19.99 means Mom's Wifi" wins over
   "Verizon means Phone".
-* **Your categories**: add your own Category choices on the tab. They are saved
+* **Your categories**: add your own Category choices on the page. They are saved
   in `data/rules.json`, so they stay off GitHub, and they show up on the master
   sheet too.
 * **Company** limits a rule to one company, or `Any`.
@@ -107,23 +158,22 @@ open the app, after every upload, and whenever you save a rule.
   dates. Giving a rule an End date that has passed marks it **Retired**, and its
   older charges keep the rule's Category.
 * **Status** is `Active`, `Price changed` or `Retired`, and you can change it yourself.
-* **Price history**: pick a rule under *Price history and matches* and add a
+* **Price history**: pick a row under *One row up close* and add a
   row each time the price changes, for example 14.99 from 1/1/2024 and 17.99
   from 12/1/2025. The rule's status turns to `Price changed` and **Current
   price** shows the latest one. The same section lists every transaction the rule sets.
-* Otherwise rules are checked top to bottom and the first match wins.
-* Every change on the tab (confirm, reject, save, add a category) has an
+* Every change on the page (confirm, reject, save, add a category) has an
   **Undo** button until your next change.
 * A Category you pick by hand on the master sheet always beats a rule. The
   master sheet's **Rule** column shows which rule set each Category.
 
-Changes in the rules table save by themselves as soon as you leave a cell. To delete a rule, tick the box at the left of its row and press Delete.
+Changes in the table save by themselves as soon as you leave a cell. To delete a row, tick the box at its left and press Delete.
 
 ### Finding a rule
 
-Above the **Your rules** table, type in **Filter rules** to show only rules
-whose name, text, merchant, classification or notes contain it, and pick
-categories or statuses to narrow it further. Edits, deletes and new rows in a
+Above the **Your rules & merchants** table, type in **Filter** to show only rows
+whose merchant, text, name, classification or notes contain it, and pick
+categories (or, with More options, statuses) to narrow it further. Edits, deletes and new rows in a
 filtered table save as usual, and hidden rules are left alone.
 
 ### Subscriptions the app finds for you
@@ -155,7 +205,7 @@ repeat with the same description and a similar amount:
   transaction from that company.
 
 Each one becomes a rule with Category **Subscription** right away, and shows
-up at the top of the Spending Rules tab to **Confirm** or **Reject**. Rejected
+up at the top of the Rules & merchants page to **Confirm** or **Reject**. Rejected
 ones (and found ones you delete) are remembered in `rules.json` and not
 suggested again. They are listed under **Rejected suggestions**, where
 **Restore** brings one back as a suggestion to check.
@@ -167,64 +217,20 @@ to keep a rule exactly as you set it.
 
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 
-## Merchants
+### When two rows match the same transaction
 
-The **Merchants** tab fills the Merchant column. (It's called Merchants, not
-Companies, because the Company column already means the card or account a
-row came from.)
+Rows with an amount limit are tried first, then rows on the Description, then
+rows on Classification alone. Within each group, the row higher in Priority
+order wins. Merchant and Category are decided separately, so a row that only
+sets a Merchant and another that only sets a Category both apply.
 
-* **Needs a merchant** (with a filter box) lists descriptions that no rule or merchant covers yet,
-  with a suggested name (for example `WDRL-POS AMZN Mktp US` → Amazon). Pick
-  **Save merchant** in the Action column to keep it, after fixing the name if
-  you like. **Fill in all suggestions** picks an Action for every row at once, and
-  you can change any you disagree with. Nothing saves until you click **Save
-  choices**, and **Undo** takes the whole batch back.
-* Rows that aren't a store, like `Check #166` or a transfer, get a hint. Pick
-  **Not a merchant** and they stop showing up.
-* **Your merchants** lists each merchant with the description text that
-  points to it. Several patterns go in one cell, separated by `|`, like
-  `AMAZON|AMZN` = Amazon, or `VENMO - PAYMENT` = Venmo.
+So that a choice is never made silently:
 
-* **Your merchants** shows every merchant name once, A to Z, with a filter
-  box: the ones saved on this tab and the ones spending rules set with *Set
-  Merchant to*. A name set in both places is one row (the **Set by** column
-  says where it comes from), and saving a name that already exists adds to it. Renaming a rule's merchant
-  here changes the rule; deleting that row clears the rule's merchant but
-  keeps the rule. A rule's text only changes on the Spending Rules tab.
-* Merchant names are saved in capitals, so `Exxon` becomes `EXXON` and one
-  business is always spelled one way. A name that looks like a misspelling of
-  another (`EXON` next to `EXXON`) gets a warning and a **Merge** button,
-  which moves its patterns and rules over to the right name.
-
-* **Default Category** (optional, in both tables) fills the Category of every
-  transaction with that merchant, like `EXXON` → Gas. The order is: a Category
-  you picked by hand, then a spending rule's, then the merchant's default, then
-  the statement's own. So you can still change any transaction on the master
-  sheet.
-
-* **Merchants by category** (read only): pick a category to see which
-  merchants' transactions land in it on the master sheet, with the number of
-  transactions, Outgoing and Incoming totals, and whether it's the merchant's
-  Default Category.
-
-A spending rule with a Merchant set wins over the Merchants tab. When they
-name different merchants for the same transactions, both tabs show a warning.
-
-### When two rules match the same transaction
-
-Only one rule is used per transaction. Rules with an amount limit are tried
-first, then rules on the Description, then rules on Classification alone.
-Within each group, the rule higher in the table wins. On the Merchants tab
-the entry listed first wins.
-
-So that this never happens silently:
-
-* **Add a rule** warns you when the new rule would catch transactions that
-  another rule already catches, and says which one would win.
-* **Rules that overlap**, under the rules table, lists every pair of rules
-  that catch the same transactions, how many, an example, and whether they
-  set the same thing. There's a warning when they don't.
-* The Merchants tab lists merchant entries that overlap in the same way.
+* **Add a rule** warns you when the new row would catch transactions that
+  another row already catches, and says which one would win.
+* **Rows that overlap**, under the table, lists every pair of rows that catch
+  the same transactions and both set the Merchant (or both set the Category),
+  how many, an example, and whether they agree. There's a warning when they don't.
 
 ## Master sheet tabs and filters
 

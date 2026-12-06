@@ -17,8 +17,10 @@ Each rule has:
   Incoming, as a positive number). Set both to 19.99 to match exactly 19.99.
 * company: only match rows from this Company, or "" for any company.
 * category: the Category a matching transaction gets.
-* merchant: optional; fills the Merchant column of matching transactions,
-  like "ACME Corp" for "DEPOSIT - ACH ACME PAYROLL".
+* merchant: the business, for the Merchant column, like "ACME CORP" for
+  "DEPOSIT - ACH ACME PAYROLL". A rule sets a Category, a Merchant or both.
+  (Before December 2026 merchants had their own list; migrate.py moves those
+  entries into rules.)
 * status: "Active", "Price changed" or "Retired". A label for you; the
   dates below decide which transactions the rule applies to.
 * start / end: optional ISO dates. The rule only applies to transactions on
@@ -36,8 +38,10 @@ so they are not suggested again.
 
 Rules with an amount limit are checked before rules without one, so
 "Verizon and 19.99 means Mom's Wifi" wins over "Verizon means Phone".
-Otherwise the first rule in the list that matches a transaction wins. A
-Category you pick by hand on the master sheet always beats a rule.
+Otherwise the first rule in the list that matches a transaction wins.
+Category and Merchant are picked separately: the first matching rule that
+sets a Category gives the Category, the first that sets a Merchant gives the
+Merchant. A Category you pick by hand on the master sheet always beats a rule.
 
 The file also keeps "categories", the extra Category choices you added.
 """
@@ -106,7 +110,8 @@ def clean_rule(rule: dict) -> dict:
     if not out["id"]:
         out["id"] = new_id()
     if not out["name"]:
-        out["name"] = out["pattern"] or (f"Classification {out['classification']}" if out["classification"] else "")
+        out["name"] = out["merchant"] or out["pattern"] or (
+            f"Classification {out['classification']}" if out["classification"] else "")
     if out["match"] not in MATCH_TYPES:
         out["match"] = "contains"
     if out["status"] not in STATUSES:
@@ -168,7 +173,7 @@ def load_rejected(path: Path) -> list[str]:
 
 
 def load_merchants(path: Path) -> list[dict]:
-    """Merchant name mappings (see merchants.py)."""
+    """The old separate merchant list, only still read to move it into rules (see migrate.py)."""
     return [
         {"name": str(m.get("name") or ""), "pattern": str(m.get("pattern") or ""), "category": str(m.get("category") or "")}
         for m in _read_file(path).get("merchants", [])
@@ -177,30 +182,24 @@ def load_merchants(path: Path) -> list[dict]:
 
 
 def load_not_merchants(path: Path) -> list[str]:
+    """Description texts that are not a business (checks, transfers)."""
     return [str(p) for p in _read_file(path).get("not_merchants", [])]
 
 
-def save_merchants(path: Path, merchants: list[dict] | None = None, not_merchants: list[str] | None = None) -> None:
-    """Write the merchant lists, keeping everything else in the file."""
-    path = Path(path)
-    data = _read_file(path)
-    data.setdefault("version", 2)
-    if merchants is not None:
-        data["merchants"] = [
-            {
-                "name": str(m.get("name", "")).strip().upper(),
-                "pattern": str(m.get("pattern", "")).strip(),
-                **({"category": str(m["category"]).strip()} if str(m.get("category") or "").strip() else {}),
-            }
-            for m in merchants
-            if str(m.get("name", "")).strip() and str(m.get("pattern", "")).strip()
-        ]
-    if not_merchants is not None:
-        data["not_merchants"] = sorted({p.strip() for p in not_merchants if p and p.strip()}, key=str.lower)
+def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def save_not_merchants(path: Path, not_merchants: list[str]) -> None:
+    """Write the not-a-merchant list, keeping everything else in the file."""
+    path = Path(path)
+    data = _read_file(path)
+    data.setdefault("version", 2)
+    data["not_merchants"] = sorted({p.strip() for p in not_merchants if p and p.strip()}, key=str.lower)
+    _write(path, data)
 
 
 def load_hidden_categories(path: Path) -> list[str]:
@@ -213,10 +212,7 @@ def save_hidden_categories(path: Path, hidden: list[str]) -> None:
     data = _read_file(path)
     data.setdefault("version", 2)
     data["hidden_categories"] = sorted({h.strip() for h in hidden if h and h.strip()}, key=str.lower)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    _write(path, data)
 
 
 def load_categories(path: Path) -> list[str]:
@@ -260,9 +256,7 @@ def save_rules(
         "rejected": sorted(set(rejected)),
         "categories": sorted({c.strip() for c in categories if c and c.strip()}, key=str.lower),
     }
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    _write(path, payload)
 
 
 def current_price(rule: dict) -> float | None:
@@ -288,8 +282,16 @@ def classifications(rule: dict) -> list[str]:
     return [c.strip().upper() for c in rule.get("classification", "").split(PATTERN_SEPARATOR) if c.strip()]
 
 
-def is_usable(rule: dict) -> bool:
-    return bool(patterns(rule) or classifications(rule)) and bool(rule.get("category"))
+def is_usable(rule: dict, needs: str | None = None) -> bool:
+    """A rule can match when it has Description text or a Classification, and sets something.
+
+    With `needs` ("category" or "merchant"), it must set that field.
+    """
+    if not (patterns(rule) or classifications(rule)):
+        return False
+    if needs:
+        return bool(rule.get(needs))
+    return bool(rule.get("category") or rule.get("merchant"))
 
 
 def checking_order(rules: list[dict]) -> list[dict]:
@@ -349,16 +351,18 @@ def _rule_mask(rule: dict, rows: pd.DataFrame) -> pd.Series:
     return mask
 
 
-def match_rules(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
-    """The id of the first rule matching each row, or "" when none does.
+def match_rules(rows: pd.DataFrame, rules: list[dict] | None, needs: str = "category") -> pd.Series:
+    """The id of the first rule that matches each row and sets `needs`, or "" when none does.
 
+    Category and Merchant are decided separately: a row's Category comes from the first
+    matching rule with a Category, its Merchant from the first matching rule with a Merchant.
     `rows` needs the raw columns description, source and transaction_date.
     """
     matched = pd.Series("", index=rows.index, dtype=object)
     if rows.empty:
         return matched
     for rule in checking_order([clean_rule(r) for r in rules or []]):
-        if not is_usable(rule):
+        if not is_usable(rule, needs):
             continue
         open_rows = matched == ""
         if not open_rows.any():
@@ -371,7 +375,7 @@ def rule_field(rows: pd.DataFrame, rules: list[dict] | None, field: str) -> pd.S
     """A field ("category", "merchant") of the rule matching each row, or "" when none does."""
     rules = [clean_rule(r) for r in rules or []]
     by_id = {r["id"]: r[field] for r in rules}
-    return match_rules(rows, rules).map(lambda rid: by_id.get(rid, ""))
+    return match_rules(rows, rules, needs=field).map(lambda rid: by_id.get(rid, ""))
 
 
 def rule_categories(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:

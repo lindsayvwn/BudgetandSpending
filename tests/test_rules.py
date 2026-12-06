@@ -254,11 +254,11 @@ def test_categories_in_use_cannot_be_removed_and_standard_ones_can_be_hidden(tmp
     from tracker.categories import category_users, standard_categories
     from tracker.rules import load_hidden_categories, save_hidden_categories
 
-    rules = [{"name": "Hulu", "pattern": "HULU", "category": "Subscription"}]
-    merchants = [{"name": "CHEWY", "pattern": "CHEWY", "category": "Nala"}]
-    assert category_users("nala", rules, merchants) == ["merchant CHEWY"]
-    assert category_users("Subscription", rules, merchants) == ["rule Hulu"]
-    assert category_users("Gas", rules, merchants) == []
+    rules = [{"name": "Hulu", "pattern": "HULU", "category": "Subscription"},
+             {"name": "CHEWY", "pattern": "CHEWY", "merchant": "CHEWY", "category": "Nala"}]
+    assert category_users("nala", rules) == ["rule CHEWY"]
+    assert category_users("Subscription", rules) == ["rule Hulu"]
+    assert category_users("Gas", rules) == []
 
     rules_p = tmp_path / "rules.json"
     save_rules(rules, rules_p)

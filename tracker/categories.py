@@ -2,7 +2,7 @@
 
 PRESET_CATEGORIES are the standard ones. Your statements add their own (Chase
 writes Shopping, Travel and so on), and you can add more. Any of them can be
-removed from the pick lists in the app (Spending Rules tab, Your categories);
+removed from the pick lists in the app (Rules & merchants page, Your categories);
 removed ones are listed in your rules file under "hidden_categories", so they
 stay off GitHub.
 """
@@ -43,9 +43,7 @@ def visible_categories(hidden: list[str] | None, *lists) -> list[str]:
     return [c for c in merge_categories(PRESET_CATEGORIES, *lists) if c.casefold() not in gone]
 
 
-def category_users(name: str, rules: list[dict], merchants: list[dict]) -> list[str]:
-    """What uses a category, like ["rule Hulu", "merchant CHEWY"]. Empty when it can be removed."""
+def category_users(name: str, rules: list[dict]) -> list[str]:
+    """Rules that set a category, like ["rule Hulu", "rule CHEWY"]. Empty when it can be removed."""
     key = name.strip().lower()
-    users = [f"rule {r.get('name') or r.get('pattern')}" for r in rules if str(r.get("category") or "").lower() == key]
-    users += [f"merchant {m.get('name')}" for m in merchants if str(m.get("category") or "").strip().lower() == key]
-    return users
+    return [f"rule {r.get('name') or r.get('pattern')}" for r in rules if str(r.get("category") or "").lower() == key]
