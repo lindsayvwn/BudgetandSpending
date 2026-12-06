@@ -5,7 +5,6 @@ Run with:  streamlit run app.py
 
 import sys
 
-import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -22,6 +21,7 @@ from tracker.master import (
 from tracker.detect import refresh_subscriptions
 from tracker.migrate import migrate_and_check
 from tracker.rules import default_rules_path, load_categories, load_hidden_categories, load_rules
+from tracker.insights_page import show_insights
 from tracker.rules_tab import show_rules_tab
 from tracker.scroll import keep_scroll
 try:
@@ -33,12 +33,10 @@ except ImportError:  # streamlit-aggrid isn't installed yet
     )
     st.stop()
 from tracker.sheets import SHEET_TABS, merge_edits, rows_for_tab
-from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
+from tracker.spending import match_credits_to_sales
 
 RULES_PATH = default_rules_path(DEFAULT_RAW_PATH)
 COMPANIES_PATH = companies_path(DEFAULT_RAW_PATH)
-
-BAR_COLOR = "#257de0"
 
 st.set_page_config(page_title="Spending Tracker", layout="wide")
 st.title("Spending Tracker")
@@ -124,54 +122,21 @@ if "migrated" in st.session_state:
             st.session_state.pop("migrated")
             st.rerun()
 # Only the page you're on is drawn, so a click doesn't redo the work of every tab.
-PAGES = ["Spending", "Rules & merchants"]
-page = st.segmented_control("Page", PAGES, default="Spending", key="page", label_visibility="collapsed") or "Spending"
+PAGES = ["Data", "Insights", "Rules & merchants"]
+if st.session_state.get("page") not in PAGES + [None]:  # the Data page used to be called Spending
+    st.session_state["page"] = "Data"
+page = st.segmented_control("Page", PAGES, default="Data", key="page", label_visibility="collapsed") or "Data"
 
 with st.sidebar:
     keep_scroll(page)  # a save redraws the page; this keeps you where you were
 
 if page == "Rules & merchants":
     show_rules_tab(raw, rules, RULES_PATH)
+elif raw.empty:
+    st.info("Upload a statement CSV in the sidebar to get started.")
+elif page == "Insights":
+    show_insights(build_master(raw, rules))
 else:
-    if raw.empty:
-        st.info("Upload a statement CSV in the sidebar to get started.")
-        st.stop()
-
-    # --- Spending over time ----------------------------------------------------
-    chart_slot = st.container()
-    period = st.radio("Group by", ["Year", "Month"], horizontal=True, label_visibility="collapsed")
-
-    if period == "Year":
-        totals = spending_by_year(raw)
-        totals["period"] = totals["year"].astype(str)
-        title = "Spending by calendar year"
-    else:
-        totals = spending_by_month(raw)
-        totals["period"] = totals["date_character"]
-        title = "Spending by month"
-    totals["label"] = totals["spent"].map(lambda v: f"${v:,.2f}")
-
-    base = alt.Chart(totals).encode(
-        x=alt.X("period:N", title=None, sort=None, axis=alt.Axis(labelAngle=0 if period == "Year" else -45)),
-        y=alt.Y("spent:Q", title="Spent ($)", axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.4)),
-    )
-    bar_width = {"size": 48} if period == "Year" else {}
-    bars = base.mark_bar(color=BAR_COLOR, cornerRadiusTopLeft=4, cornerRadiusTopRight=4, **bar_width).encode(
-        tooltip=[alt.Tooltip("period:N", title=period), alt.Tooltip("label:N", title="Spent")]
-    )
-    chart = bars
-    if len(totals) <= 12:  # value labels only while they fit; hover shows them otherwise
-        chart = bars + base.mark_text(dy=-8, color="gray").encode(text="label:N")
-
-    with chart_slot:
-        st.subheader(title)
-        st.altair_chart(chart.properties(height=360), width="stretch")
-
-    with st.expander("Table view"):
-        st.dataframe(
-            totals[["period", "spent"]].rename(columns={"period": period, "spent": "Spent ($)"}),
-            hide_index=True,
-        )
 
     # --- Master sheet ---------------------------------------------------------
     st.subheader("Master sheet")
