@@ -310,3 +310,13 @@ def test_renaming_a_category_reaches_rules_lists_and_hand_picked_rows(tmp_path):
     assert len(ids) == 1 and raw.loc["CHEWY 1", "category_override"] == "Dog" and raw.loc["CHEWY 2", "category_override"] == ""
     set_override(ids, "Nala", raw_p, master_p)  # Undo
     assert load_raw(raw_p, master_p).set_index("description").loc["CHEWY 1", "category_override"] == "Nala"
+
+
+def test_dismissed_warnings_are_kept_with_the_rules(tmp_path):
+    from tracker.rules import load_ignored, save_ignored
+
+    rules_p = tmp_path / "rules.json"
+    assert load_ignored(rules_p) == {"names": [], "rows": []}
+    save_ignored(rules_p, {"names": [["exxon", "EXON"]], "rows": [["b", "a"]]})
+    save_rules([{"pattern": "HULU", "category": "Subscription"}], rules_p)  # saving rules keeps them
+    assert load_ignored(rules_p) == {"names": [["EXON", "EXXON"]], "rows": [["a", "b"]]}

@@ -202,6 +202,31 @@ def save_not_merchants(path: Path, not_merchants: list[str]) -> None:
     _write(path, data)
 
 
+def load_ignored(path: Path) -> dict:
+    """Warnings you dismissed as "keep separate".
+
+    "names": pairs of merchant names that only look alike, like ["EXON", "EXXON"].
+    "rows": groups of rule ids that aren't duplicates, each a sorted list.
+    """
+    data = _read_file(path).get("ignored") or {}
+    return {
+        "names": [sorted(str(n).upper() for n in pair) for pair in data.get("names", []) if len(pair) == 2],
+        "rows": [sorted(str(i) for i in group) for group in data.get("rows", []) if group],
+    }
+
+
+def save_ignored(path: Path, ignored: dict) -> None:
+    path = Path(path)
+    data = _read_file(path)
+    data.setdefault("version", 2)
+    data["ignored"] = {
+        "names": sorted({tuple(sorted(str(n).upper() for n in p)) for p in ignored.get("names", [])}),
+        "rows": sorted({tuple(sorted(str(i) for i in g)) for g in ignored.get("rows", []) if g}),
+    }
+    data["ignored"] = {k: [list(x) for x in v] for k, v in data["ignored"].items()}
+    _write(path, data)
+
+
 def load_hidden_categories(path: Path) -> list[str]:
     """Standard categories you removed."""
     return [str(c) for c in _read_file(path).get("hidden_categories", [])]
@@ -250,7 +275,7 @@ def save_rules(
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = _read_file(path)
     payload = {
-        **{k: v for k, v in existing.items() if k in ("merchants", "not_merchants", "hidden_categories")},
+        **{k: v for k, v in existing.items() if k in ("merchants", "not_merchants", "hidden_categories", "ignored")},
         "version": 2,
         "rules": [clean_rule(r) for r in rules],
         "rejected": sorted(set(rejected)),
