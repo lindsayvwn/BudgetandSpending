@@ -289,3 +289,25 @@ def merchant_clashes(rows: pd.DataFrame, rules: list[dict], merchants: list[dict
         }
     )
     return table.groupby(columns[:3]).size().reset_index(name="Rows").sort_values("Rows", ascending=False)
+
+
+def merchants_in_category(master: pd.DataFrame, merchants: list[dict], category: str) -> pd.DataFrame:
+    """Merchants with transactions in `category` on the master sheet, most rows first.
+
+    The master sheet's Category is final (hand edits, then rules, then merchant
+    defaults, then the statement), so this is where each merchant's spending lands.
+    Merchants whose Default Category is `category` but have no such rows are listed too.
+    """
+    columns = ["Merchant", "Transactions", "Outgoing", "Incoming", "Default Category"]
+    defaults = {clean_merchant(m)["name"]: clean_merchant(m)["category"] for m in merchants}
+    rows = master[(master["Category"].fillna("") == category) & (master["Merchant"].fillna("") != "")]
+    table = (
+        rows.groupby("Merchant")
+        .agg(Transactions=("Merchant", "size"), Outgoing=("Outgoing", "sum"), Incoming=("Incoming", "sum"))
+        .reset_index()
+    )
+    extra = [n for n, c in defaults.items() if c == category and n not in set(table["Merchant"])]
+    if extra:
+        table = pd.concat([table, pd.DataFrame({"Merchant": extra, "Transactions": 0, "Outgoing": 0.0, "Incoming": 0.0})])
+    table["Default Category"] = table["Merchant"].map(lambda n: defaults.get(n, "") == category)
+    return table.sort_values(["Transactions", "Merchant"], ascending=[False, True])[columns].reset_index(drop=True)

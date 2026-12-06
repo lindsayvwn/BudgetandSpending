@@ -18,6 +18,7 @@ from .merchants import (
     merchant_clashes,
     merchant_names,
     merchant_table,
+    merchants_in_category,
     needs_merchant,
 )
 from .categories import PRESET_CATEGORIES
@@ -319,6 +320,35 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         st.warning("A rule's text can only be changed on the Spending Rules tab: " + ", ".join(ignored) + ".")
     if new_list != [m for m in merchants if m["name"] and m["pattern"]] or new_rules != rules:
         _save(rules_path, "Merchants saved.", new_list, None, rules=new_rules if new_rules != rules else None)
+
+    # --- Merchants by category (read only) ---------------------------------
+    st.markdown("##### Merchants by category")
+    st.caption(
+        "Pick a category to see which merchants' transactions are in it on the master sheet, after rules, "
+        "default categories and your own changes. Read only: change merchants above, or a transaction's "
+        "Category on the master sheet."
+    )
+    used = sorted({c for c in master["Category"].fillna("") if c} | {m["category"] for m in merchants if m["category"]},
+                  key=str.lower)
+    if used:
+        pick = st.selectbox("Category", used, key="merchants_by_category")
+        by_cat = merchants_in_category(master, merchants, pick)
+        if by_cat.empty:
+            st.caption("No merchants in this category yet.")
+        else:
+            st.caption(f"{len(by_cat)} merchant(s) in {pick}.")
+            st.dataframe(
+                by_cat,
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "Outgoing": st.column_config.NumberColumn(format="accounting"),
+                    "Incoming": st.column_config.NumberColumn(format="accounting"),
+                    "Default Category": st.column_config.CheckboxColumn(
+                        help="Ticked when this is the merchant's Default Category"
+                    ),
+                },
+            )
 
     # --- Not a merchant ---------------------------------------------------
     with st.expander(f"Not a merchant ({len(not_merchants)})"):
