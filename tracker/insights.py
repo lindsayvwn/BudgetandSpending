@@ -15,7 +15,8 @@ Mellon purchases (school, reimbursed later) with `exclude_school`.
 Some money going out isn't spending at all, like moving money into an
 investment account (FID BKG SVC LLC is Fidelity). Those are kept in a list in
 data/insights.json: a row is left out when its Description contains an entry,
-or its Merchant or Category is one (case doesn't matter).
+or its Merchant or Category is one (case doesn't matter). Single
+transactions can also be ignored by hand; their ids are kept there too.
 
 Paychecks come from the Income tab (Classification PAYCHECK or Category
 Paycheck): each row's Incoming.
@@ -117,6 +118,38 @@ def save_not_spending(path: Path, items: list[str]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def load_ignored(path: Path) -> list[str]:
+    """Ids of single transactions you chose to ignore."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    try:
+        return [str(i) for i in json.loads(path.read_text(encoding="utf-8")).get("ignored", [])]
+    except (ValueError, OSError):
+        return []
+
+
+def save_ignored(path: Path, ids) -> None:
+    path = Path(path)
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}
+    data.setdefault("not_spending", list(DEFAULT_NOT_SPENDING))  # keep the default list as it was
+    data["ignored"] = sorted({str(i) for i in ids})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def ignored_rows(master: pd.DataFrame, ids) -> pd.DataFrame:
+    """Money-out rows you ignored, with `spent`."""
+    rows = master[(sheet_of(master) == EXPENDITURE) & master.index.isin(set(ids))].copy()
+    rows["spent"] = _money(rows["Outgoing"])
+    return _with_dates(rows[rows["spent"] > 0])
+
+
 def not_spending_match(master: pd.DataFrame, items) -> pd.Series:
     """For each row, the first entry of `items` it matches, or ""."""
     hit = pd.Series("", index=master.index, dtype=object)
@@ -141,9 +174,11 @@ def not_spending_rows(master: pd.DataFrame, items) -> pd.DataFrame:
 
 
 def spending_rows(master: pd.DataFrame, exclude_rent: bool = False, not_spending=(),
-                  exclude_school: bool = False) -> pd.DataFrame:
+                  exclude_school: bool = False, ignored=()) -> pd.DataFrame:
     """Expenditure rows with money going out, as a positive `spent` column."""
     keep = (sheet_of(master) == EXPENDITURE) & ~is_card_payment(master)
+    if ignored:
+        keep &= ~master.index.isin(set(ignored))
     if exclude_rent:
         keep &= ~is_rent(master)
     if exclude_school:

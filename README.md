@@ -112,7 +112,10 @@ was left out and how much. Turn on
 **Exclude rent** to leave out every row with Category Rent, and **Exclude
 Carnegie Mellon** to leave out Carnegie Mellon purchases (school, reimbursed
 later; matched on Description or Merchant). The note says how much each one
-removed. Paychecks are the
+removed. To leave out a single transaction, tick **Ignore** next to it under
+**Ignore transactions** (biggest first, with a search box) or in a category's
+list; untick it to count it again. Ignored transactions are saved in
+`data/insights.json` and the note gives their count and total. Paychecks are the
 Income tab rows (Classification PAYCHECK or Category Paycheck).
 
 ## Rules & merchants
