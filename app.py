@@ -3,6 +3,8 @@
 Run with:  streamlit run app.py
 """
 
+import sys
+
 import altair as alt
 import pandas as pd
 import streamlit as st
@@ -20,7 +22,15 @@ from tracker.master import (
 from tracker.detect import refresh_subscriptions
 from tracker.rules import default_rules_path, load_categories, load_rules
 from tracker.rules_tab import show_rules_tab
-from tracker.sheets import SHEET_TABS, filter_master, merge_edits, rows_for_tab
+try:
+    from tracker.grid import show_grid
+except ImportError:  # streamlit-aggrid isn't installed yet
+    st.error(
+        "The master sheet needs one new package. Close the app, then in PowerShell, from the app folder, run:\n\n"
+        f"`& '{sys.executable}' -m pip install -r requirements.txt`\n\nand start the app again."
+    )
+    st.stop()
+from tracker.sheets import SHEET_TABS, merge_edits, rows_for_tab
 from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
 
 RULES_PATH = default_rules_path(DEFAULT_RAW_PATH)
@@ -110,9 +120,10 @@ with spending_tab:
     # --- Master sheet ---------------------------------------------------------
     st.subheader("Master sheet")
     st.caption(
-        "Search or filter, then change a Category or add Notes and click Save changes. "
-        "Save before you change the filters, or unsaved edits are lost. "
-        "A Category you pick here beats any spending rule. Click a column heading to sort."
+        "Filter like in Excel: type in the box under any column heading, or click the menu in the heading "
+        "for more options (contains, greater than, between dates). Click a heading to sort. "
+        "Click a Category or Notes cell to change it, then click Save changes. "
+        "A Category you pick here beats any spending rule."
     )
     master = build_master(raw, rules, with_rule=True)
     rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
@@ -122,53 +133,16 @@ with spending_tab:
          | {r["category"] for r in rules}) - {""},
         key=str.lower,
     )
-    # Search and filters, shared by every tab.
-    with st.container(border=True):
-        top = st.columns([3, 2, 2])
-        search = top[0].text_input("Search", placeholder="Words or amounts, like verizon or 19.99")
-        companies = top[1].multiselect("Company", sorted(master["Company"].dropna().unique()))
-        category_filter = top[2].multiselect(
-            "Category", sorted(set(master["Category"].fillna("").replace("", "(blank)")), key=str.lower)
-        )
-        bottom = st.columns([3, 2, 2])
-        first_day, last_day = pd.to_datetime(master["Date"]).min().date(), pd.to_datetime(master["Date"]).max().date()
-        dates = bottom[0].date_input(
-            "Dates", value=(first_day, last_day), min_value=first_day, max_value=last_day, format="MM/DD/YYYY"
-        )
-        min_amount = bottom[1].number_input("Amount from", min_value=0.0, value=None, step=1.0, format="%.2f")
-        max_amount = bottom[2].number_input("Amount to", min_value=0.0, value=None, step=1.0, format="%.2f")
-    start, end = (tuple(dates) + (None, None))[:2] if isinstance(dates, (tuple, list)) else (dates, None)
-    shown = filter_master(master, search, companies, category_filter, start, end, min_amount, max_amount)
-    filter_key = hash((search, tuple(companies), tuple(category_filter), str(start), str(end), min_amount, max_amount))
-
-    tab_rows = {tab: rows_for_tab(shown, tab) for tab in SHEET_TABS}
+    tab_rows = {tab: rows_for_tab(master, tab) for tab in SHEET_TABS}
     tabs = st.tabs([f"{tab} ({len(tab_rows[tab])})" for tab in SHEET_TABS])
     edited_tabs = []
     for tab, container in zip(SHEET_TABS, tabs):
-        rows = tab_rows[tab]
         with container:
-            out, inc = rows["Outgoing"].sum(), rows["Incoming"].sum()
-            st.caption(f"{len(rows)} of {len(master)} rows · Outgoing ${out:,.2f} · Incoming ${inc:,.2f}")
-            edited_tabs.append(
-                st.data_editor(
-                    rows,
-                    hide_index=True,
-                    width="stretch",
-                    height=420,
-                    column_order=[c for c in master.columns if c != "Date Character"],
-                    disabled=[c for c in master.columns if c not in ("Category", "Notes")],
-                    column_config={
-                        "Date": st.column_config.DateColumn(format="M/D/YYYY"),
-                        "Outgoing": st.column_config.NumberColumn(format="accounting"),
-                        "Incoming": st.column_config.NumberColumn(format="accounting"),
-                        "Balance": st.column_config.NumberColumn(format="accounting"),
-                        "Category": st.column_config.SelectboxColumn(options=category_choices),
-                        "Notes": st.column_config.TextColumn(width="medium"),
-                        "Rule": st.column_config.TextColumn(help="The spending rule that set this Category"),
-                    },
-                    key=f"master_editor_{tab}_{filter_key}",
-                )
-            )
+            shown = show_grid(tab_rows[tab], category_choices, key=f"master_grid_{tab}")
+            out = pd.to_numeric(shown["Outgoing"], errors="coerce").sum()
+            inc = pd.to_numeric(shown["Incoming"], errors="coerce").sum()
+            st.caption(f"Showing {len(shown)} of {len(tab_rows[tab])} rows · Outgoing ${out:,.2f} · Incoming ${inc:,.2f}")
+            edited_tabs.append(shown)
     if st.button("Save changes"):
         save_edits(merge_edits(master, edited_tabs))
         st.success("Saved.")

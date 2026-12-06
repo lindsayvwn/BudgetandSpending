@@ -125,9 +125,11 @@ Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample
 
 ## Master sheet tabs and filters
 
-The master sheet in the app has a search box (words or amounts, like
-`verizon` or `19.99`) and filters for Company, Category, dates and amount.
-They apply to every tab:
+The master sheet in the app works like a filtered table in Excel: type in the
+box under any column heading to filter (for example `verizon` under
+Description, or `19.99` under Outgoing), or open the menu in the heading for
+more options like "greater than" or "between dates". Click a heading to sort.
+Row counts and Outgoing/Incoming totals under each table follow the filters.
 
 * **Expenditure**: every row not in the tabs below.
 * **Income**: Classification `PAYCHECK`, or Category `Paycheck`.
@@ -135,8 +137,11 @@ They apply to every tab:
   (such as `CREDIT_CARD_PAYMENT`).
 * **Master**: all rows.
 
-You can change Category and Notes in any tab; click **Save changes** before
-changing the filters. The saved `master_transactions.csv` still holds every row.
+Click a Category or Notes cell to change it, then click **Save changes**.
+The saved `master_transactions.csv` still holds every row.
+
+The table uses the `streamlit-aggrid` package. After updating, install it once:
+`python -m pip install -r requirements.txt` (the app shows the exact command if it's missing).
 
 ## How spending is counted
 

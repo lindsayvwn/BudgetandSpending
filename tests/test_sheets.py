@@ -2,7 +2,7 @@ from datetime import date
 
 import pandas as pd
 
-from tracker.sheets import CARD_PAYMENTS, EXPENDITURE, INCOME, MASTER, filter_master, merge_edits, rows_for_tab, sheet_of
+from tracker.sheets import CARD_PAYMENTS, EXPENDITURE, INCOME, MASTER, merge_edits, rows_for_tab, sheet_of
 
 
 def sheet():
@@ -28,17 +28,6 @@ def test_tabs():
     assert len(rows_for_tab(m, MASTER)) == 5
     m.loc["b", "Classification"] = "credit_cad_paym"
     assert list(rows_for_tab(m, CARD_PAYMENTS).index) == ["b"]
-
-
-def test_filters():
-    m = sheet()
-    assert list(filter_master(m, "verizon").index) == ["c"]
-    assert list(filter_master(m, "19.99").index) == ["c"]
-    assert list(filter_master(m, "shoes amazon").index) == ["d"]
-    assert list(filter_master(m, companies=["Amazon"]).index) == ["d"]
-    assert list(filter_master(m, categories=["(blank)"]).index) == ["a", "b"]
-    assert list(filter_master(m, start=date(2026, 2, 1), end=date(2026, 2, 28)).index) == ["c", "d"]
-    assert list(filter_master(m, min_amount=20, max_amount=600).index) == ["b", "e"]
 
 
 def test_merge_edits_from_several_tabs():
