@@ -61,6 +61,16 @@ def _save(rules_path: Path, message: str, merchants=None, not_merchants=None, un
     st.rerun()
 
 
+def filter_groups(groups: pd.DataFrame, text: str) -> pd.DataFrame:
+    """Needs-a-merchant groups whose description text, example or suggested name contain `text`."""
+    text = " ".join(text.split()).casefold()
+    if not text or groups.empty:
+        return groups
+    haystack = (groups["Pattern"].astype(str) + " " + groups["Example"].astype(str) + " "
+                + groups["Suggested"].astype(str)).map(lambda t: " ".join(t.split()).casefold())
+    return groups[haystack.str.contains(text, regex=False)]
+
+
 def counts_by_key(raw_rows: pd.DataFrame, merchants: list[dict], rules: list[dict]) -> dict[str, int]:
     """Rows named by each rule ("r:<id>") and by each Merchants-tab name."""
     counts: dict[str, int] = {}
@@ -146,7 +156,13 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
     if groups.empty:
         st.success("Every transaction has a merchant or is marked as not a merchant.")
     else:
-        table = groups.head(MAX_GROUPS).copy()
+        needs_search = st.text_input(
+            "Filter descriptions", placeholder="Search description or suggested name", key="needs_merchant_filter"
+        )
+        shown_groups = filter_groups(groups, needs_search)
+        if needs_search.strip():
+            st.caption(f"Showing {len(shown_groups)} of {len(groups)} groups. Clear the filter to see them all.")
+        table = shown_groups.head(MAX_GROUPS).copy()
         table["Merchant"] = table["Suggested"].where(~table["Not a merchant?"], "")
         existing = {m["name"] for m in merchants}
         table["Hint"] = [
@@ -186,9 +202,9 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                 "Count": st.column_config.NumberColumn("Rows"),
                 "Total": st.column_config.NumberColumn("Total", format="accounting"),
             },
-            key=f"needs_merchant_{version}",
+            key=f"needs_merchant_{version}_{needs_search}",
         )
-        if len(groups) > MAX_GROUPS:
+        if len(shown_groups) > MAX_GROUPS:
             st.caption(f"Showing the {MAX_GROUPS} most common. The rest appear as you go.")
         acted = edited[edited["Action"].fillna("") != ""]
         clicked = st.button(

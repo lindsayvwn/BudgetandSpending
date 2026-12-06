@@ -171,7 +171,7 @@ The **Merchants** tab fills the Merchant column. (It's called Merchants, not
 Companies, because the Company column already means the card or account a
 row came from.)
 
-* **Needs a merchant** lists descriptions that no rule or merchant covers yet,
+* **Needs a merchant** (with a filter box) lists descriptions that no rule or merchant covers yet,
   with a suggested name (for example `WDRL-POS AMZN Mktp US` → Amazon). Pick
   **Save merchant** in the Action column to keep it, after fixing the name if
   you like. **Fill in all suggestions** picks an Action for every row at once, and
