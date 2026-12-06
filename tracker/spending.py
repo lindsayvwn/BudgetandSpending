@@ -84,3 +84,16 @@ def spending_by_year(transactions: pd.DataFrame) -> pd.DataFrame:
     out = rows.groupby("year", as_index=False)["spent"].sum()
     out["spent"] = out["spent"].round(2)
     return out.sort_values("year")
+
+
+def spending_by_month(transactions: pd.DataFrame) -> pd.DataFrame:
+    """Total spending per month, labelled like "2024 January" (the Date Character)."""
+    rows = spending_rows(transactions)
+    if rows.empty:
+        return pd.DataFrame(columns=["month", "date_character", "spent"])
+    dates = pd.to_datetime(rows["transaction_date"])
+    rows["month"] = dates.dt.to_period("M").dt.to_timestamp()
+    out = rows.groupby("month", as_index=False)["spent"].sum().sort_values("month")
+    out["date_character"] = out["month"].dt.year.astype(str) + " " + out["month"].dt.month_name()
+    out["spent"] = out["spent"].round(2)
+    return out[["month", "date_character", "spent"]].reset_index(drop=True)
