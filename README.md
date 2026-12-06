@@ -1,7 +1,7 @@
 # Budget and Spending Tracker
 
-A small app you run on your own computer to combine credit card statements into
-one master file and see where the money goes.
+A small app you run on your own computer to combine credit card and bank
+statements into one master file and see where the money goes.
 
 ## Setup (once)
 
@@ -28,33 +28,39 @@ twice (or two statements that overlap) won't double-count anything.
 
 Both live in the `data/` folder:
 
-* `master_transactions.csv` is your spending sheet, with the columns
-  **Date, Date Character, Company, Spent, Remuneration, Category, Merchant,
-  Notes**. It lists purchases that count as spending (payments, and purchases
-  cancelled by a matching payment or return, are left out).
+* `master_transactions.csv` is your master sheet, with the columns
+  **Date, Date Character, Company, Description, Outgoing, Incoming,
+  Remuneration, Category, Merchant, Notes, Balance, Classification**. For a
+  card it lists purchases that count as spending (payments, and purchases
+  cancelled by a matching payment or return, are left out). Every bank
+  account row is listed.
 * `raw_transactions.csv` keeps every row exactly as it came from each
   statement, plus your category and note edits.
 
 The master file is rebuilt from the raw file after every upload or save, so
-change categories and notes in the app's **Master spending sheet** table
+change categories and notes in the app's **Master sheet** table
 rather than editing the CSV in Excel.
 
-| Column | Filled from |
-|---|---|
-| Date | Transaction Date |
-| Date Character | Year and month of the Date, like `2024 January` (saved in the file, hidden in the app) |
-| Company | The company picked when uploading |
-| Spent | Amount |
-| Remuneration | Blank for now |
-| Category | The statement's Category, unless you pick another in the app |
-| Merchant | Blank for now |
-| Notes | Whatever you type in the app |
+| Column | Amazon card | Bank Account |
+|---|---|---|
+| Date | Transaction Date | Post Date |
+| Date Character | Year and month of the Date, like `2024 January` (saved in the file, hidden in the app) | same |
+| Company | `Amazon` | `Bank Account` |
+| Description | Description | Description |
+| Outgoing | Amount, when negative (shown as a positive number) | Debit |
+| Incoming | Amount, when positive | Credit |
+| Remuneration | Blank for now | Blank for now |
+| Category | The statement's Category, unless you pick another in the app | Blank unless you pick one |
+| Merchant | Blank for now | Blank for now |
+| Notes | Whatever you type in the app | same |
+| Balance | Blank | Balance |
+| Classification | Blank | Classification |
 
 The extra categories you can choose live in `tracker/categories.py`.
 
 The `data/` folder is in `.gitignore`, so your transactions never get committed.
 
-Try it with `sample_data/amazon_sample.csv`.
+Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 
 ## How spending is counted
 
@@ -66,13 +72,17 @@ Try it with `sample_data/amazon_sample.csv`.
 * The **How each transaction was counted** section in the app shows the
   decision for every row.
 
-## Supported cards
+## Supported files
 
-| Card | CSV columns |
+| Company | CSV columns |
 |---|---|
 | Amazon card | Transaction Date, Post Date, Description, Category, Type, Amount, Memo |
+| Bank Account | Account Number, Post Date, Check, Description, Debit, Credit, Status, Balance, Classification |
 
-To add a card, write a reader in `tracker/importers.py` that returns the master
+The spending chart still counts card purchases only; bank rows are on the
+master sheet but not in the chart yet.
+
+To add a card or bank, write a reader in `tracker/importers.py` that returns the master
 columns, and add it to `IMPORTERS`.
 
 ## Tests

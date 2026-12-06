@@ -5,9 +5,9 @@ Two files live in the data/ folder:
 * raw_transactions.csv keeps every row from every statement exactly as
   imported, plus your edits (category override and notes). It is the source
   of truth: duplicates are checked here and returns are matched here.
-* master_transactions.csv is the tidy spending sheet with the columns
-  Date, Date Character, Company, Spent, Remuneration, Category, Merchant,
-  Notes. It is rebuilt from the raw file after every upload or edit, so make
+* master_transactions.csv is the tidy sheet with the columns Date,
+  Date Character, Company, Description, Outgoing, Incoming, Remuneration,
+  Category, Merchant, Notes, Balance, Classification. It is rebuilt from the raw file after every upload or edit, so make
   category and note changes in the app rather than in the CSV itself.
 """
 
@@ -17,8 +17,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from .importers import RAW_COLUMNS
-from .spending import spending_rows
+from .importers import BANK_SOURCE, RAW_COLUMNS
+from .spending import match_credits_to_sales
+
+# Card rows that make it onto the master sheet (see spending.py for the rules).
+_CARD_STATUSES_SHOWN = {"spend", "unmatched return"}
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DEFAULT_RAW_PATH = DATA_DIR / "raw_transactions.csv"
@@ -31,11 +34,16 @@ MASTER_COLUMNS = [
     "Date",
     "Date Character",
     "Company",
-    "Spent",
+    "Description",
+    "Outgoing",
+    "Incoming",
     "Remuneration",
     "Category",
     "Merchant",
     "Notes",
+    # From the bank file, tacked on for now.
+    "Balance",
+    "Classification",
 ]
 
 # Company names used by earlier versions of the app.
@@ -66,21 +74,40 @@ def load_raw(raw_path: Path = DEFAULT_RAW_PATH, master_path: Path = DEFAULT_MAST
     return pd.DataFrame(columns=STORE_COLUMNS)
 
 
+def master_rows(raw: pd.DataFrame) -> pd.DataFrame:
+    """Raw rows that appear on the master sheet.
+
+    Card rows follow the spending rules: payments, and purchases cancelled by a
+    matching payment or return, are left out. Every bank row is kept.
+    """
+    checked = match_credits_to_sales(raw)
+    keep = checked["status"].isin(_CARD_STATUSES_SHOWN) | (checked["source"] == BANK_SOURCE)
+    return checked[keep]
+
+
 def build_master(raw: pd.DataFrame) -> pd.DataFrame:
-    """Build the spending sheet. The index is each row's id, for saving edits."""
-    rows = spending_rows(raw)
+    """Build the master sheet. The index is each row's id, for saving edits."""
+    rows = master_rows(raw)
     dates = pd.to_datetime(rows["transaction_date"])
     override = rows["category_override"].fillna("").astype(str).str.strip()
+    amount = pd.to_numeric(rows["amount"])
+    # Negative amounts are money out, positive are money in; both shown as positive numbers.
+    outgoing = (-amount).where(amount < 0)
+    incoming = amount.where(amount > 0)
     master = pd.DataFrame(
         {
             "Date": rows["transaction_date"],
             "Date Character": dates.dt.year.astype(str) + " " + dates.dt.month_name(),
             "Company": rows["source"],
-            "Spent": rows["amount"],
+            "Description": rows["description"].fillna(""),
+            "Outgoing": outgoing.round(2),
+            "Incoming": incoming.round(2),
             "Remuneration": "",
             "Category": override.where(override != "", rows["category"]),
             "Merchant": "",
             "Notes": rows["notes"].fillna(""),
+            "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
+            "Classification": rows["classification"].fillna(""),
         }
     )
     master.index = rows["id"].values
