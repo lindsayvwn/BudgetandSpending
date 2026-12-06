@@ -80,6 +80,11 @@ open the app, after every upload, and whenever you save a rule.
 * **Pattern** can hold several, separated by `|`, to match any of them:
   `verizon | vzwrlss`. In **Add a rule** you can also pick several
   descriptions from your transactions and they are filled in for you.
+* **Classification has** checks the bank's Classification column, like
+  `UTILITIES`, and can be used on its own: Classification UTILITIES →
+  Utilities. Files without a Classification aren't affected, so the app's
+  utility detection and Description rules still cover those. Rules on
+  Classification alone are checked after Description rules.
 * **Min amount** and **Max amount** limit a rule to amounts between them. Set
   both to 19.99 to match exactly $19.99. Rules with an amount are checked
   before rules without one, so "Verizon, 19.99 means Mom's Wifi" wins over
@@ -114,6 +119,11 @@ repeat with the same description and a similar amount:
 * **Monthly**: 3 or more charges about 25 to 35 days apart. **Every 2 months**
   (55 to 66 days) and **Quarterly** (85 to 97 days) need 3 too. **Yearly**: 2 or
   more about 350 to 380 days apart.
+* A bill that comes about once a month but changes in amount (like a gas or
+  electric bill that goes up in winter) is suggested with Category
+  **Utilities** and frequency "Monthly, amount varies". It needs 4 or more
+  charges, about one a month, with the biggest no more than 5 times the
+  smallest. Credit card payments are never suggested.
 * When one description carries charges of very different sizes (an insurer
   billing $116 a month and $19.54 every two months), the charges are split by
   amount and each group is checked on its own. Each one found becomes its own

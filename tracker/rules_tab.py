@@ -32,10 +32,10 @@ def _as_date(value):
     return None if not value else date.fromisoformat(value)
 
 
-BASIC_COLUMNS = ["Name", "Match", "Pattern", "Min amount", "Max amount", "Company", "Category", "Merchant",
+BASIC_COLUMNS = ["Name", "Match", "Pattern", "Classification", "Min amount", "Max amount", "Company", "Category", "Merchant",
                  "Matches", "Notes"]
 DETAIL_COLUMNS = ["Confirmed", "Status", "Start", "End", "Current price", "Every", "Auto-track"]
-TABLE_COLUMNS = ["id", "Confirmed", "Name", "Match", "Pattern", "Company", "Min amount", "Max amount",
+TABLE_COLUMNS = ["id", "Confirmed", "Name", "Match", "Pattern", "Classification", "Company", "Min amount", "Max amount",
                  "Category", "Merchant", "Status", "Start", "End", "Current price", "Every", "Matches", "Auto-track", "Notes"]
 
 
@@ -47,6 +47,7 @@ def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
             "Match": r["match"],
             "Pattern": r["pattern"],
             "Company": r["company"] or ANY_COMPANY,
+            "Classification": r["classification"],
             "Min amount": r["min_amount"],
             "Max amount": r["max_amount"],
             "Category": r["category"],
@@ -87,7 +88,8 @@ def _rules_from_table(edited: pd.DataFrame, old: list[dict]) -> list[dict]:
     for _, row in edited.iterrows():
         pattern = "" if _blank(row.get("Pattern")) else str(row["Pattern"]).strip()
         name = "" if _blank(row.get("Name")) else str(row["Name"]).strip()
-        if not pattern and not name:
+        classification = "" if _blank(row.get("Classification")) else str(row["Classification"]).strip()
+        if not pattern and not name and not classification:
             continue  # an empty new row
         rid = "" if _blank(row.get("id")) else str(row["id"])
         previous = by_id.get(rid, {})
@@ -96,10 +98,11 @@ def _rules_from_table(edited: pd.DataFrame, old: list[dict]) -> list[dict]:
             {
                 **previous,
                 "id": rid or new_id(),
-                "name": name or pattern,
+                "name": name,
                 "match": row.get("Match"),
                 "pattern": pattern,
                 "company": "" if company == ANY_COMPANY else company,
+                "classification": classification,
                 "min_amount": None if _blank(row.get("Min amount")) else row["Min amount"],
                 "max_amount": None if _blank(row.get("Max amount")) else row["Max amount"],
                 "category": row.get("Category"),
@@ -169,6 +172,9 @@ HOW_IT_WORKS = """
   number in it, is the merchant: "HULU 877-8244858 CA" is HULU.
 - Charges from the same merchant and company count as a subscription when there are 3 or more
   about a month, 2 months or 3 months apart, or 2 or more about a year apart.
+- A bill that comes about once a month but changes in amount (like gas or electric going up in
+  winter) is suggested as **Utilities**, as long as the biggest bill is no more than 5 times the
+  smallest. Credit card payments are never suggested.
 - If one description has charges of very different sizes (like $116 monthly and $19.54 every
   2 months), they're split by amount and each can become its own subscription.
 - Each charge can be up to 25% more or less than the one before, so a price increase stays the
@@ -192,9 +198,13 @@ HOW_IT_WORKS = """
 - *When Description…* and *…this text* say which transactions a rule covers. Put several texts,
   separated by `|`, to match any of them: `verizon | vzwrlss`. Picking several descriptions in
   *Add a rule* fills this in for you.
+- *…and Classification has* checks the bank's Classification, like `UTILITIES`. It works on its
+  own too: Classification UTILITIES → Utilities. Rows from files without a Classification aren't
+  affected, so keep Description rules (or let the app find the bills) for those.
 - *Amount from* and *Amount to* limit it to amounts between them. Set both to 19.99 for exactly $19.99.
   Rules with an amount are checked first, so "verizon, exactly 19.99 → Mom's Wifi" wins over
-  "verizon → Phone". After that, the higher rule in the table wins.
+  "verizon → Phone". Rules on Classification alone are checked last. Otherwise the higher rule in the
+  table wins.
 - *Set Category to* and *Set Merchant to* are what the rule does.
 - Tick *Show subscription details* for Status, Start, End, prices and Auto-track.
 - Edit any cell; it saves by itself as soon as you leave the cell. To delete a rule, tick the box
@@ -296,6 +306,11 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                 "…this text",
                 help="Text to look for in the Description. Separate several with | to match any of them.",
                 required=True,
+            ),
+            "Classification": st.column_config.TextColumn(
+                "…and Classification has",
+                help="Optional. Only match rows whose bank Classification contains this, like UTILITIES. "
+                "Can be used without any Description text.",
             ),
             "Company": st.column_config.SelectboxColumn(
                 "Only from", options=[ANY_COMPANY] + companies, default=ANY_COMPANY, help="Only match this company"
@@ -448,6 +463,15 @@ def _show_rule_builder(
             help="Shorten it to the part that stays the same each time. Separate several with |.",
         )
         company = row[2].selectbox("from", [ANY_COMPANY] + companies, key="new_rule_company")
+        known = sorted(set(master["Classification"].dropna().astype(str)) - {""}) if master is not None else []
+        picked_classes = st.multiselect(
+            "and the bank's Classification is (optional)",
+            known,
+            key="new_rule_classes",
+            placeholder="Like UTILITIES. Leave empty to ignore Classification.",
+            help="Use this on its own, without Description text, for a rule like Classification UTILITIES → Utilities. "
+            "Banks that don't send a Classification aren't affected, so keep Description rules too.",
+        )
 
         row = st.columns([2, 2, 2])
         amount_kind = row[0].selectbox("and the amount is", AMOUNT_CHOICES, key="new_rule_amount_kind")
@@ -469,18 +493,22 @@ def _show_rule_builder(
 
         rule = clean_rule(
             {
-                "name": name or merchant or text,
+                "name": name or merchant or text or (f"Classification {join_patterns(picked_classes)}" if picked_classes else ""),
                 "match": match,
                 "pattern": text,
                 "company": "" if company == ANY_COMPANY else company,
+                "classification": join_patterns(picked_classes),
                 "min_amount": low,
                 "max_amount": high,
                 "category": category or "",
                 "merchant": merchant,
             }
         )
-        if text.strip() and master is not None:
-            rows = master.rename(columns={"Description": "description", "Company": "source", "Date": "transaction_date"})
+        if (text.strip() or picked_classes) and master is not None:
+            rows = master.rename(
+                columns={"Description": "description", "Company": "source", "Date": "transaction_date",
+                         "Classification": "classification"}
+            )
             rows["amount"] = rows["Outgoing"].fillna(rows["Incoming"])
             hits = master[match_rules(rows, [{**rule, "category": rule["category"] or "x"}]) != ""]
             st.caption(f"This rule matches **{len(hits)}** transaction(s) on the master sheet.")
@@ -496,9 +524,11 @@ def _show_rule_builder(
                         "Incoming": st.column_config.NumberColumn(format="accounting"),
                     },
                 )
-        ready = bool(text.strip()) and bool(category)
-        if st.button("Add rule", type="primary", disabled=not ready, help=None if ready else "Fill in the text and a Category"):
-            for key in ("new_rule_pick", "new_rule_text", "new_rule_merchant", "new_rule_name", "new_rule_category"):
+        ready = bool(text.strip() or picked_classes) and bool(category)
+        if st.button("Add rule", type="primary", disabled=not ready,
+                     help=None if ready else "Fill in the text (or a Classification) and a Category"):
+            for key in ("new_rule_pick", "new_rule_text", "new_rule_merchant", "new_rule_name", "new_rule_category",
+                        "new_rule_classes"):
                 st.session_state.pop(key, None)
             # New rules go first, so they win over older ones that match the same rows.
             _save_and_reload([rule] + rules, rules_path, f"Added the rule {rule['name']}.")
