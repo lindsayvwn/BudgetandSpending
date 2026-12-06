@@ -115,3 +115,28 @@ def test_untracked_rule_is_left_alone(tmp_path):
     refresh_subscriptions(raw_p, master_p, rules_p)
     hulu = next(r for r in load_rules(rules_p) if r["pattern"] == "HULU")
     assert hulu["end"] == "2025-10-15" and len(hulu["price_history"]) == 1
+
+
+def test_one_description_with_two_amounts_becomes_two_subscriptions(tmp_path):
+    from tracker.master import load_raw
+
+    rows = ""
+    for month in range(1, 12):
+        day = pd.Timestamp(2026, month, 22)
+        rows += sale(day, "Commerce Insurance", 121.28 if month == 10 else 116.37)
+    for month in (1, 3, 5, 7, 9, 11):
+        rows += sale(pd.Timestamp(2026, month, 24), "Commerce Insurance", 19.54)
+    raw_p, master_p, rules_p = load(tmp_path, rows)
+    found = {f.name: f for f in find_subscriptions(load_raw(raw_p, master_p))}
+    assert set(found) == {"Commerce Insurance ($19.54)", "Commerce Insurance ($116.37)"}
+    assert found["Commerce Insurance ($19.54)"].frequency == "Every 2 months"
+    assert found["Commerce Insurance ($116.37)"].frequency == "Monthly"
+
+    refresh_subscriptions(raw_p, master_p, rules_p)
+    rules = {r["name"]: r for r in load_rules(rules_p)}
+    small, big = rules["Commerce Insurance ($19.54)"], rules["Commerce Insurance ($116.37)"]
+    assert small["max_amount"] < big["min_amount"]
+    master = pd.read_csv(master_p, keep_default_na=False)
+    assert set(master["Category"]) == {"Subscription"}
+    # Nothing new on a second run.
+    assert refresh_subscriptions(raw_p, master_p, rules_p) == []

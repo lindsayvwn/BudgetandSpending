@@ -77,8 +77,9 @@ means Gas". Rules are saved in `data/rules.json` and applied every time you
 open the app, after every upload, and whenever you save a rule.
 
 * **Match** is `contains`, `starts with` or `exact`. Upper and lower case don't matter.
-* **Pattern** can hold several, separated by commas, to match any of them:
-  `verizon, vzwrlss`.
+* **Pattern** can hold several, separated by `|`, to match any of them:
+  `verizon | vzwrlss`. In **Add a rule** you can also pick several
+  descriptions from your transactions and they are filled in for you.
 * **Min amount** and **Max amount** limit a rule to amounts between them. Set
   both to 19.99 to match exactly $19.99. Rules with an amount are checked
   before rules without one, so "Verizon, 19.99 means Mom's Wifi" wins over
@@ -101,7 +102,7 @@ open the app, after every upload, and whenever you save a rule.
 * A Category you pick by hand on the master sheet always beats a rule. The
   master sheet's **Rule** column shows which rule set each Category.
 
-To delete a rule, tick the box at the left of its row, press Delete, then **Save rules**.
+Changes in the rules table save by themselves as soon as you leave a cell. To delete a rule, tick the box at the left of its row and press Delete.
 
 ### Subscriptions the app finds for you
 
@@ -110,8 +111,13 @@ repeat with the same description and a similar amount:
 
 * The start of the Description, up to the first word with a number in it, is
   the merchant. "HULU 877-8244858 CA" is "HULU".
-* **Monthly**: 3 or more charges about 25 to 35 days apart. **Yearly**: 2 or
+* **Monthly**: 3 or more charges about 25 to 35 days apart. **Every 2 months**
+  (55 to 66 days) and **Quarterly** (85 to 97 days) need 3 too. **Yearly**: 2 or
   more about 350 to 380 days apart.
+* When one description carries charges of very different sizes (an insurer
+  billing $116 a month and $19.54 every two months), the charges are split by
+  amount and each group is checked on its own. Each one found becomes its own
+  rule, limited to its amount range, named like "Commerce Insurance ($19.54)".
 * Each charge can be up to 25% off the one before, so a price increase stays
   in the same subscription and goes in its price history.
 * It counts as stopped (Retired, with an End date) when the newest charge is
@@ -145,7 +151,7 @@ Row counts and Outgoing/Incoming totals under each table follow the filters.
   (such as `CREDIT_CARD_PAYMENT`).
 * **Master**: all rows.
 
-Click a Category or Notes cell to change it, then click **Save changes**.
+Click a Category or Notes cell to change it. It saves by itself as soon as you leave the cell.
 The saved `master_transactions.csv` still holds every row.
 
 The table uses the `streamlit-aggrid` package. After updating, install it once:

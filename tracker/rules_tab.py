@@ -16,6 +16,7 @@ from .rules import (
     STATUSES,
     clean_rule,
     current_price,
+    join_patterns,
     load_categories,
     match_rules,
     load_rejected,
@@ -167,7 +168,9 @@ HOW_IT_WORKS = """
 - The app looks at money going out. The start of each Description, up to the first word with a
   number in it, is the merchant: "HULU 877-8244858 CA" is HULU.
 - Charges from the same merchant and company count as a subscription when there are 3 or more
-  about a month apart (Monthly), or 2 or more about a year apart (Yearly).
+  about a month, 2 months or 3 months apart, or 2 or more about a year apart.
+- If one description has charges of very different sizes (like $116 monthly and $19.54 every
+  2 months), they're split by amount and each can become its own subscription.
 - Each charge can be up to 25% more or less than the one before, so a price increase stays the
   same subscription and is added to its price history.
 - It's marked Retired when the next charge is more than 45 days late (400 for yearly).
@@ -187,14 +190,15 @@ HOW_IT_WORKS = """
 **How to read and change the rules table**
 
 - *When Description…* and *…this text* say which transactions a rule covers. Put several texts,
-  separated by commas, to match any of them: `verizon, vzwrlss`.
+  separated by `|`, to match any of them: `verizon | vzwrlss`. Picking several descriptions in
+  *Add a rule* fills this in for you.
 - *Amount from* and *Amount to* limit it to amounts between them. Set both to 19.99 for exactly $19.99.
   Rules with an amount are checked first, so "verizon, exactly 19.99 → Mom's Wifi" wins over
   "verizon → Phone". After that, the higher rule in the table wins.
 - *Set Category to* and *Set Merchant to* are what the rule does.
 - Tick *Show subscription details* for Status, Start, End, prices and Auto-track.
-- Edit any cell and click **Save rules**. To delete a rule, tick the box at the left of its row
-  and press Delete first. A Category you pick by hand on the master sheet always beats a rule.
+- Edit any cell; it saves by itself as soon as you leave the cell. To delete a rule, tick the box
+  at the left of its row and press Delete. A Category you pick by hand on the master sheet always beats a rule.
 """
 
 
@@ -290,7 +294,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
             ),
             "Pattern": st.column_config.TextColumn(
                 "…this text",
-                help="Text to look for in the Description. Separate several with commas to match any of them.",
+                help="Text to look for in the Description. Separate several with | to match any of them.",
                 required=True,
             ),
             "Company": st.column_config.SelectboxColumn(
@@ -330,16 +334,13 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         },
         key=f"rules_editor_{version}",
     )
-    left, right = st.columns([1, 5])
-    if left.button("Save rules", type="primary"):
-        new_rules = _rules_from_table(edited, rules)
+    st.caption("Changes save automatically as soon as you finish editing a cell. Use Undo above to take one back.")
+    new_rules = _rules_from_table(edited, rules)
+    if new_rules != rules:
         kept = {r["id"] for r in new_rules}
         # A found subscription you delete is remembered, so it isn't suggested again.
         dropped = [r["detected_key"] for r in rules if r["id"] not in kept and r["detected_key"]]
         _save_and_reload(new_rules, rules_path, "Rules saved and applied.", rejected + dropped)
-    if right.button("Undo unsaved changes"):
-        _bump("rules_editor_version")
-        st.rerun()
 
     if not rules:
         return
@@ -371,23 +372,23 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
             },
             key=f"history_editor_{rid}_{hist_version}",
         )
-        if st.button("Save price history"):
-            updated = clean_rule(
-                {
-                    **rule,
-                    "price_history": [
-                        {"date": row["From"], "amount": row["Price"]}
-                        for _, row in new_history.iterrows()
-                        if not _blank(row["From"]) and not _blank(row["Price"])
-                    ],
-                }
-            )
+        updated = clean_rule(
+            {
+                **rule,
+                "price_history": [
+                    {"date": row["From"], "amount": row["Price"]}
+                    for _, row in new_history.iterrows()
+                    if not _blank(row["From"]) and not _blank(row["Price"])
+                ],
+            }
+        )
+        if updated["price_history"] != rule["price_history"]:
             prices = [e["amount"] for e in updated["price_history"]]
             if len(set(prices)) > 1 and updated["status"] == "Active":
                 updated["status"] = "Price changed"
             _bump("history_editor_version")
             _save_and_reload(
-                [updated if r["id"] == rid else r for r in rules], rules_path, "Price history saved."
+                [updated if r["id"] == rid else r for r in rules], rules_path, f"Price history for {rule['name']} saved."
             )
 
     with col_matches:
@@ -416,9 +417,8 @@ CATEGORY_HINTS = {"paycheck": "Paycheck rows go to the Income tab."}
 
 
 def _pick_description() -> None:
-    picked = st.session_state.get("new_rule_pick")
-    if picked:
-        st.session_state["new_rule_text"] = picked
+    picked = st.session_state.get("new_rule_pick") or []
+    st.session_state["new_rule_text"] = join_patterns(picked)
 
 
 def _show_rule_builder(
@@ -429,14 +429,14 @@ def _show_rule_builder(
         st.markdown("##### Add a rule")
         if master is not None:
             descriptions = sorted(master["Description"].dropna().astype(str).unique(), key=str.lower)
-            st.selectbox(
-                "Start from a description in your transactions (optional)",
+            st.multiselect(
+                "Start from descriptions in your transactions (optional, pick as many as you like)",
                 descriptions,
-                index=None,
                 placeholder="Type to search, like DEPOSIT - ACH",
                 key="new_rule_pick",
                 on_change=_pick_description,
-                help="Copies the description into the box below, where you can shorten it",
+                help="Copies the descriptions into the box below, separated by |. The rule matches any of them. "
+                "You can shorten them there to the part that stays the same.",
             )
         row = st.columns([2, 4, 2])
         match = row[0].selectbox("When the Description", MATCH_TYPES, key="new_rule_match")
@@ -444,7 +444,7 @@ def _show_rule_builder(
             "this text",
             key="new_rule_text",
             placeholder="DEPOSIT - ACH ACME",
-            help="Shorten it to the part that stays the same each time. Separate several with commas.",
+            help="Shorten it to the part that stays the same each time. Separate several with |.",
         )
         company = row[2].selectbox("from", [ANY_COMPANY] + companies, key="new_rule_company")
 
