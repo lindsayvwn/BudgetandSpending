@@ -10,6 +10,9 @@ Each rule has:
   "starts with" or "exact"), ignoring upper and lower case. Separate several
   patterns with | to match any of them, like "verizon | vzwrlss". (Files
   from before version 2 separated them with commas; they are converted on load.)
+* classification: optional; only match rows whose bank Classification
+  contains this text (several separated by |), like "UTILITIES". A rule can
+  use this alone, with no Description text.
 * min_amount / max_amount: optional limits on the amount (Outgoing or
   Incoming, as a positive number). Set both to 19.99 to match exactly 19.99.
 * company: only match rows from this Company, or "" for any company.
@@ -59,6 +62,7 @@ _FIELDS = {
     "match": "contains",
     "pattern": "",
     "company": "",
+    "classification": "",
     "category": "",
     "merchant": "",
     "status": "Active",
@@ -95,13 +99,13 @@ def new_id() -> str:
 def clean_rule(rule: dict) -> dict:
     """Fill in missing fields and tidy values, so every rule has the same shape."""
     out = {key: rule.get(key, default) for key, default in _FIELDS.items()}
-    for key in ("id", "name", "pattern", "company", "category", "merchant", "notes", "detected_key", "frequency"):
+    for key in ("id", "name", "pattern", "company", "classification", "category", "merchant", "notes", "detected_key", "frequency"):
         value = out[key]
         out[key] = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
     if not out["id"]:
         out["id"] = new_id()
     if not out["name"]:
-        out["name"] = out["pattern"]
+        out["name"] = out["pattern"] or (f"Classification {out['classification']}" if out["classification"] else "")
     if out["match"] not in MATCH_TYPES:
         out["match"] = "contains"
     if out["status"] not in STATUSES:
@@ -162,6 +166,34 @@ def load_rejected(path: Path) -> list[str]:
     return [str(k) for k in _read_file(path).get("rejected", [])]
 
 
+def load_merchants(path: Path) -> list[dict]:
+    """Merchant name mappings (see merchants.py)."""
+    return [m for m in _read_file(path).get("merchants", []) if isinstance(m, dict)]
+
+
+def load_not_merchants(path: Path) -> list[str]:
+    return [str(p) for p in _read_file(path).get("not_merchants", [])]
+
+
+def save_merchants(path: Path, merchants: list[dict] | None = None, not_merchants: list[str] | None = None) -> None:
+    """Write the merchant lists, keeping everything else in the file."""
+    path = Path(path)
+    data = _read_file(path)
+    data.setdefault("version", 2)
+    if merchants is not None:
+        data["merchants"] = [
+            {"name": str(m.get("name", "")).strip(), "pattern": str(m.get("pattern", "")).strip()}
+            for m in merchants
+            if str(m.get("name", "")).strip() and str(m.get("pattern", "")).strip()
+        ]
+    if not_merchants is not None:
+        data["not_merchants"] = sorted({p.strip() for p in not_merchants if p and p.strip()}, key=str.lower)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def load_categories(path: Path) -> list[str]:
     """Category choices you added yourself."""
     return [str(c) for c in _read_file(path).get("categories", [])]
@@ -183,7 +215,9 @@ def save_rules(
     if categories is None:
         categories = load_categories(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    existing = _read_file(path)
     payload = {
+        **{k: v for k, v in existing.items() if k in ("merchants", "not_merchants")},
         "version": 2,
         "rules": [clean_rule(r) for r in rules],
         "rejected": sorted(set(rejected)),
@@ -213,13 +247,23 @@ def add_price(rule: dict, when, amount: float) -> dict:
     return rule
 
 
+def classifications(rule: dict) -> list[str]:
+    return [c.strip().upper() for c in rule.get("classification", "").split(PATTERN_SEPARATOR) if c.strip()]
+
+
 def is_usable(rule: dict) -> bool:
-    return bool(patterns(rule)) and bool(rule.get("category"))
+    return bool(patterns(rule) or classifications(rule)) and bool(rule.get("category"))
 
 
 def checking_order(rules: list[dict]) -> list[dict]:
-    """Rules in the order they are tried: ones with an amount limit first, then the rest, each in list order."""
-    return sorted(rules, key=lambda r: not has_amount_limit(r))
+    """Rules in the order they are tried, each group in list order:
+    rules with an amount limit, then rules on the Description, then rules on Classification alone."""
+    def group(rule: dict) -> int:
+        if has_amount_limit(rule):
+            return 0
+        return 1 if patterns(rule) else 2
+
+    return sorted(rules, key=group)
 
 
 def patterns(rule: dict) -> list[str]:
@@ -237,7 +281,7 @@ def has_amount_limit(rule: dict) -> bool:
 
 def _rule_mask(rule: dict, rows: pd.DataFrame) -> pd.Series:
     description = rows["description"].fillna("").astype(str).str.strip().str.lower()
-    mask = pd.Series(False, index=rows.index)
+    mask = pd.Series(not patterns(rule), index=rows.index)
     for pattern in patterns(rule):
         if rule["match"] == "exact":
             mask |= description == pattern
@@ -245,6 +289,12 @@ def _rule_mask(rule: dict, rows: pd.DataFrame) -> pd.Series:
             mask |= description.str.startswith(pattern)
         else:
             mask |= description.str.contains(pattern, regex=False)
+    if classifications(rule):
+        if "classification" in rows.columns:
+            classification = rows["classification"].fillna("").astype(str).str.upper()
+            mask &= pd.concat([classification.str.contains(c, regex=False) for c in classifications(rule)], axis=1).any(axis=1)
+        else:
+            mask &= False
     if has_amount_limit(rule):
         amount = pd.to_numeric(rows["amount"], errors="coerce").abs().round(2)
         if rule["min_amount"] is not None:

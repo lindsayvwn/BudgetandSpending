@@ -29,11 +29,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from .text import merchant_pattern  # noqa: F401  (also used by other modules through here)
 from .master import DEFAULT_MASTER_PATH, DEFAULT_RAW_PATH, load_raw, master_rows, rebuild_master
 from .rules import clean_rule, default_rules_path, load_rejected, load_rules, match_rules, new_id, save_rules
 
 AMOUNT_TOLERANCE = 0.25
-MAX_KEY_WORDS = 3
 FREQUENCIES = {
     # name: (shortest gap, longest gap, charges needed, overdue after this many days)
     "Monthly": (25, 35, 3, 45),
@@ -41,7 +41,6 @@ FREQUENCIES = {
     "Quarterly": (85, 97, 3, 130),
     "Yearly": (350, 380, 2, 400),
 }
-_TOKEN = re.compile(r"[^\s*#]+")
 
 
 @dataclass
@@ -59,11 +58,15 @@ class Found:
     min_amount: float | None = None
     max_amount: float | None = None
     ids: list[str] = field(default_factory=list)
+    # A bill that comes every month but whose amount changes, like gas or electric.
+    variable: bool = False
+    low: float = 0.0
+    high: float = 0.0
 
     @property
     def name(self) -> str:
         name = re.sub(r"\.(Com|Net|Org|Tv)\b", lambda m: m.group().lower(), self.pattern.title())
-        if self.min_amount is not None:
+        if self.min_amount is not None and self.price_history:
             name += f" (${self.price_history[-1]['amount']:,.2f})"
         return name
 
@@ -76,22 +79,6 @@ class Found:
     @property
     def end(self) -> str | None:
         return self.last if self.stopped else None
-
-
-def merchant_pattern(description: str) -> str:
-    """The start of a description, up to the first word with a digit (at most 3 words).
-
-    Taken from the description as written, so it can be used as a "contains" rule.
-    """
-    description = str(description or "")
-    words = []
-    for match in _TOKEN.finditer(description):
-        if any(ch.isdigit() for ch in match.group()) or len(words) == MAX_KEY_WORDS:
-            break
-        words.append(match)
-    if not words:
-        return ""
-    return description[words[0].start() : words[-1].end()].strip()
 
 
 def _similar(a: float, b: float) -> bool:
@@ -138,6 +125,28 @@ def _check_group(charges: pd.DataFrame, latest: pd.Timestamp) -> tuple[str, bool
     return None
 
 
+VARIABLE_FREQUENCY = "Monthly, amount varies"
+VARIABLE_CATEGORY = "Utilities"
+
+
+def _check_variable(charges: pd.DataFrame, latest: pd.Timestamp) -> tuple[str, bool] | None:
+    """A monthly bill whose amount moves around (utilities go up in winter).
+
+    Needs 4+ charges, about one a month (at least 75% of gaps 20 to 40 days), and
+    the biggest bill no more than 5 times the smallest.
+    """
+    charges = charges.sort_values("date")
+    if len(charges) < 4:
+        return None
+    gaps = charges["date"].diff().dt.days.iloc[1:]
+    if gaps.between(20, 40).mean() < 0.75:
+        return None
+    if charges["amount"].max() > 5 * charges["amount"].min():
+        return None
+    stopped = (latest - charges["date"].iloc[-1]).days > FREQUENCIES["Monthly"][3]
+    return VARIABLE_FREQUENCY, stopped
+
+
 def find_subscriptions(raw: pd.DataFrame) -> list[Found]:
     """Every subscription-like group of charges on the master sheet."""
     if raw.empty:
@@ -151,10 +160,12 @@ def find_subscriptions(raw: pd.DataFrame) -> list[Found]:
             "id": rows["id"].astype(str),
             "date": pd.to_datetime(rows["transaction_date"]),
             "amount": (-amount).round(2),
+            "classification": rows["classification"].fillna("").astype(str).str.upper(),
         }
     )
     latest_by_company = df.groupby("company")["date"].max()
-    df = df[(df["amount"] > 0) & (df["pattern"] != "")]
+    # Money out only, and never credit card payments (their amounts follow your spending).
+    df = df[(df["amount"] > 0) & (df["pattern"] != "") & ~df["classification"].str.startswith("CREDIT_CA")]
     df["merchant"] = df["pattern"].str.upper().str.split().str.join(" ")
 
     found = []
@@ -163,6 +174,13 @@ def find_subscriptions(raw: pd.DataFrame) -> list[Found]:
         result = _check_group(charges, latest)
         if result is not None:
             found.append(_found(f"{company}|{merchant}", company, charges, result))
+            continue
+        result = _check_variable(charges, latest)
+        if result is not None:
+            item = _found(f"{company}|{merchant}", company, charges, result)
+            item.variable, item.price_history = True, []
+            item.low, item.high = float(charges["amount"].min()), float(charges["amount"].max())
+            found.append(item)
             continue
         # One description can carry several subscriptions with different amounts,
         # like an insurer billing $116 a month and $19.54 every two months.
@@ -208,12 +226,12 @@ def rule_from_found(found: Found) -> dict:
             "company": found.company,
             "min_amount": found.min_amount,
             "max_amount": found.max_amount,
-            "category": "Subscription",
+            "category": VARIABLE_CATEGORY if found.variable else "Subscription",
             "status": found.status,
             "start": found.first,
             "end": found.end,
             "price_history": found.price_history,
-            "notes": "",
+            "notes": f"Amounts ranged ${found.low:,.2f} to ${found.high:,.2f}" if found.variable else "",
             "source": "detected",
             "confirmed": False,
             "track": True,
@@ -227,7 +245,7 @@ def _update_tracked(rule: dict, found: Found) -> dict:
     """Bring a tracked rule up to date with what the statements now show."""
     rule = clean_rule(rule)
     last_known = rule["price_history"][-1]["date"] if rule["price_history"] else ""
-    for entry in found.price_history:
+    for entry in [] if found.variable else found.price_history:
         if entry["date"] > last_known and (
             not rule["price_history"] or rule["price_history"][-1]["amount"] != entry["amount"]
         ):
@@ -286,6 +304,8 @@ def describe(rule: dict) -> str:
     """One line about a found subscription, for the review list."""
     prices = rule["price_history"]
     parts = [rule["frequency"] or "Repeating"]
+    if rule["frequency"] == VARIABLE_FREQUENCY and rule["notes"]:
+        parts.append(rule["notes"].lower().replace("amounts ranged", "from"))
     if prices:
         parts.append(" → ".join(f"${p['amount']:,.2f}" + (f" from {p['date']}" if i else "") for i, p in enumerate(prices)))
     if rule["start"]:

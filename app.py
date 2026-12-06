@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from tracker.categories import PRESET_CATEGORIES
-from tracker.importers import IMPORTERS
+from tracker.companies import DETECT, LAYOUTS, add_company, companies_path, load_companies, read_statement
 from tracker.master import (
     DEFAULT_MASTER_PATH,
     DEFAULT_RAW_PATH,
@@ -20,7 +20,8 @@ from tracker.master import (
     save_edits,
 )
 from tracker.detect import refresh_subscriptions
-from tracker.rules import default_rules_path, load_categories, load_rules
+from tracker.merchants_tab import show_merchants_tab
+from tracker.rules import default_rules_path, load_categories, load_merchants, load_rules
 from tracker.rules_tab import show_rules_tab
 try:
     from tracker.grid import show_grid
@@ -34,6 +35,7 @@ from tracker.sheets import SHEET_TABS, merge_edits, rows_for_tab
 from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
 
 RULES_PATH = default_rules_path(DEFAULT_RAW_PATH)
+COMPANIES_PATH = companies_path(DEFAULT_RAW_PATH)
 
 BAR_COLOR = "#257de0"
 
@@ -43,22 +45,50 @@ st.title("Spending Tracker")
 # --- Upload ----------------------------------------------------------------
 with st.sidebar:
     st.header("Add a statement")
-    card = st.selectbox("Company", list(IMPORTERS))
+    companies = load_companies(COMPANIES_PATH)
+    add_new = "➕ Add new…"
+    if "pick_company" in st.session_state:  # a company saved on the last run
+        st.session_state["company_choice"] = st.session_state.pop("pick_company")
+    choice = st.selectbox("Company", [c["name"] for c in companies] + [add_new], key="company_choice")
+    if choice == add_new:
+        new_name = st.text_input("New company name", placeholder="Chase Freedom")
+        layout = st.selectbox(
+            "Its file looks like",
+            [DETECT] + list(LAYOUTS),
+            help="Which columns the CSV has. Leave it on detect and the app works it out from the "
+            "file's header. The new company is saved when you add its first file.",
+        )
+    else:
+        new_name = ""
+        layout = next(c["layout"] for c in companies if c["name"] == choice)
     uploaded = st.file_uploader("Statement CSV", type=["csv"])
-    if uploaded is not None and st.button("Add to master file", type="primary"):
+    ready = uploaded is not None and (choice != add_new or new_name.strip())
+    if choice == add_new and uploaded is not None and not new_name.strip():
+        st.caption("Type the new company's name first.")
+    if ready and st.button("Add to master file", type="primary"):
+        company = new_name.strip() if choice == add_new else choice
         try:
-            rows = IMPORTERS[card](uploaded)
+            rows, layout = read_statement(uploaded, company, layout)
         except Exception as exc:  # show the problem instead of crashing the app
             st.error(f"Couldn't read that file: {exc}")
         else:
+            if choice == add_new:
+                add_company(COMPANIES_PATH, company, layout)
             added, skipped = add_to_master(rows)
             msg = f"Added {added} transaction(s)."
+            if choice == add_new:
+                msg = f"Saved {company} as a company. " + msg
             if skipped:
                 msg += f" Skipped {skipped} already in the master file."
-            st.success(msg)
             found = refresh_subscriptions()
             if found:
-                st.info(f"Found {len(found)} possible subscription(s). Check them on the Spending Rules tab.")
+                msg += f" Found {len(found)} possible subscription(s). Check them on the Spending Rules tab."
+            st.session_state["upload_msg"] = msg
+            if choice == add_new:
+                st.session_state["pick_company"] = company
+            st.rerun()
+    if "upload_msg" in st.session_state:
+        st.success(st.session_state.pop("upload_msg"))
     st.caption(f"Master file: `{DEFAULT_MASTER_PATH}`")
     st.caption(f"Rules file: `{RULES_PATH}`")
 
@@ -71,10 +101,13 @@ if "rules_applied" not in st.session_state:
 
 raw = load_raw()
 rules = load_rules(RULES_PATH)
-spending_tab, rules_tab = st.tabs(["Spending", "Spending Rules"])
+spending_tab, rules_tab, merchants_tab = st.tabs(["Spending", "Spending Rules", "Merchants"])
 
 with rules_tab:
     show_rules_tab(raw, rules, RULES_PATH)
+
+with merchants_tab:
+    show_merchants_tab(raw, RULES_PATH)
 
 with spending_tab:
     if raw.empty:
@@ -125,7 +158,7 @@ with spending_tab:
         "Click a Category or Notes cell to change it; it saves by itself as soon as you leave the cell. "
         "A Category you pick here beats any spending rule."
     )
-    master = build_master(raw, rules, with_rule=True)
+    master = build_master(raw, rules, with_rule=True, merchants=load_merchants(RULES_PATH))
     rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
     master["Rule"] = master["Rule"].map(lambda rid: rule_names.get(rid, ""))
     category_choices = sorted(

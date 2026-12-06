@@ -51,15 +51,18 @@ rather than editing the CSV in Excel.
 | Incoming | Amount, when positive | Credit |
 | Remuneration | Blank for now | Blank for now |
 | Category | The statement's Category, unless you pick another in the app | Blank unless you pick one |
-| Merchant | Blank for now | Blank for now |
+| Merchant | From a rule or the **Merchants** tab | same |
 | Notes | Whatever you type in the app | same |
 | Balance | Blank | Balance |
 | Classification | Blank | Classification |
 
 The extra categories you can choose live in `tracker/categories.py`.
 
-The `data/` folder is in `.gitignore`, so your transactions and your spending
-rules never get committed.
+`data/rules.json` also holds your merchant names, and `data/companies.json`
+holds the companies you added in the sidebar.
+
+The `data/` folder is in `.gitignore`, so your transactions, spending rules,
+merchants and companies never get committed.
 
 ## Spending rules
 
@@ -80,6 +83,11 @@ open the app, after every upload, and whenever you save a rule.
 * **Pattern** can hold several, separated by `|`, to match any of them:
   `verizon | vzwrlss`. In **Add a rule** you can also pick several
   descriptions from your transactions and they are filled in for you.
+* **Classification has** checks the bank's Classification column, like
+  `UTILITIES`, and can be used on its own: Classification UTILITIES →
+  Utilities. Files without a Classification aren't affected, so the app's
+  utility detection and Description rules still cover those. Rules on
+  Classification alone are checked after Description rules.
 * **Min amount** and **Max amount** limit a rule to amounts between them. Set
   both to 19.99 to match exactly $19.99. Rules with an amount are checked
   before rules without one, so "Verizon, 19.99 means Mom's Wifi" wins over
@@ -114,6 +122,11 @@ repeat with the same description and a similar amount:
 * **Monthly**: 3 or more charges about 25 to 35 days apart. **Every 2 months**
   (55 to 66 days) and **Quarterly** (85 to 97 days) need 3 too. **Yearly**: 2 or
   more about 350 to 380 days apart.
+* A bill that comes about once a month but changes in amount (like a gas or
+  electric bill that goes up in winter) is suggested with Category
+  **Utilities** and frequency "Monthly, amount varies". It needs 4 or more
+  charges, about one a month, with the biggest no more than 5 times the
+  smallest. Credit card payments are never suggested.
 * When one description carries charges of very different sizes (an insurer
   billing $116 a month and $19.54 every two months), the charges are split by
   amount and each group is checked on its own. Each one found becomes its own
@@ -136,6 +149,24 @@ retires the rule, and charges that start again reopen it. Untick Auto-track
 to keep a rule exactly as you set it.
 
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
+
+## Merchants
+
+The **Merchants** tab fills the Merchant column. (It's called Merchants, not
+Companies, because the Company column already means the card or account a
+row came from.)
+
+* **Needs a merchant** lists descriptions that no rule or merchant covers yet,
+  with a suggested name (for example `WDRL-POS AMZN Mktp US` → Amazon). Pick
+  **Save merchant** in the Action column to keep it, after fixing the name if
+  you like. It saves straight away, and **Undo** takes it back.
+* Rows that aren't a store, like `Check #166` or a transfer, get a hint. Pick
+  **Not a merchant** and they stop showing up.
+* **Your merchants** lists each merchant with the description text that
+  points to it. Several patterns go in one cell, separated by `|`, like
+  `AMAZON|AMZN` = Amazon, or `VENMO - PAYMENT` = Venmo.
+
+A spending rule with a Merchant set wins over the Merchants tab.
 
 ## Master sheet tabs and filters
 
@@ -177,8 +208,16 @@ The table uses the `streamlit-aggrid` package. After updating, install it once:
 The spending chart still counts card purchases only; bank rows are on the
 master sheet but not in the chart yet.
 
-To add a card or bank, write a reader in `tracker/importers.py` that returns the master
-columns, and add it to `IMPORTERS`.
+### Adding a company
+
+In the sidebar's **Company** list, pick **➕ Add new…**, type the name (like
+`Chase Freedom`), and upload its CSV. The app works out the file layout from
+its header: Debit and Credit columns mean a bank layout, Type and Amount mean
+a card layout. You can pick the layout yourself instead. The company is saved
+when its first file is added, and shows in the list from then on.
+
+For a file with different columns, write a reader in `tracker/importers.py` and
+add it to `LAYOUTS` in `tracker/companies.py`.
 
 ## Tests
 

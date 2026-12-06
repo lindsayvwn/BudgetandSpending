@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from .importers import BANK_SOURCE, RAW_COLUMNS
-from .rules import default_rules_path, load_rules, match_rules, rule_categories, rule_field
+from .rules import default_rules_path, load_merchants, load_rules, match_rules, rule_categories, rule_field
 from .spending import match_credits_to_sales
 
 # Card rows that make it onto the master sheet (see spending.py for the rules).
@@ -83,10 +83,13 @@ def master_rows(raw: pd.DataFrame) -> pd.DataFrame:
     """Raw rows that appear on the master sheet.
 
     Card rows follow the spending rules: payments, and purchases cancelled by a
-    matching payment or return, are left out. Every bank row is kept.
+    matching payment or return, are left out. Every bank row (any company read
+    with the bank layout) is kept.
     """
     checked = match_credits_to_sales(raw)
-    keep = checked["status"].isin(_CARD_STATUSES_SHOWN) | (checked["source"] == BANK_SOURCE)
+    # Bank-layout rows have no Type (whatever the company is called); keep all of them.
+    is_bank = (checked["source"] == BANK_SOURCE) | (checked["type"].fillna("").astype(str).str.strip() == "")
+    keep = checked["status"].isin(_CARD_STATUSES_SHOWN) | is_bank
     return checked[keep]
 
 
@@ -96,7 +99,12 @@ def automatic_category(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Serie
     return from_rule.where(from_rule != "", rows["category"].fillna("").astype(str))
 
 
-def build_master(raw: pd.DataFrame, rules: list[dict] | None = None, with_rule: bool = False) -> pd.DataFrame:
+def build_master(
+    raw: pd.DataFrame,
+    rules: list[dict] | None = None,
+    with_rule: bool = False,
+    merchants: list[dict] | None = None,
+) -> pd.DataFrame:
     """Build the master sheet. The index is each row's id, for saving edits.
 
     With `with_rule`, a last column "Rule" holds the id of the rule that set
@@ -119,7 +127,7 @@ def build_master(raw: pd.DataFrame, rules: list[dict] | None = None, with_rule: 
             "Incoming": incoming.round(2),
             "Remuneration": "",
             "Category": override.where(override != "", automatic_category(rows, rules)),
-            "Merchant": rule_field(rows, rules, "merchant").values if len(rows) else "",
+            "Merchant": _merchant_column(rows, rules, merchants),
             "Notes": rows["notes"].fillna(""),
             "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
             "Classification": rows["classification"].fillna(""),
@@ -135,14 +143,30 @@ def build_master(raw: pd.DataFrame, rules: list[dict] | None = None, with_rule: 
     return master.sort_values("Date", ascending=False, kind="stable")[columns]
 
 
+def _merchant_column(rows: pd.DataFrame, rules: list[dict] | None, merchants: list[dict] | None):
+    """A spending rule's "Set Merchant to" first, then the Merchants tab's mappings."""
+    if not len(rows):
+        return ""
+    from_rule = rule_field(rows, rules, "merchant")
+    from .merchants import merchant_names
+
+    mapped = merchant_names(rows, merchants)
+    return from_rule.where(from_rule != "", mapped).values
+
+
+def _rules_path(raw_path: Path, rules_path: Path | None) -> Path:
+    return rules_path if rules_path is not None else default_rules_path(raw_path)
+
+
 def _rules_for(raw_path: Path, rules_path: Path | None) -> list[dict]:
-    return load_rules(rules_path if rules_path is not None else default_rules_path(raw_path))
+    return load_rules(_rules_path(raw_path, rules_path))
 
 
-def _save(raw: pd.DataFrame, raw_path: Path, master_path: Path, rules: list[dict]) -> None:
+def _save(raw: pd.DataFrame, raw_path: Path, master_path: Path, rules: list[dict], rules_path: Path | None = None) -> None:
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     raw.sort_values(["transaction_date", "source"], ascending=[False, True]).to_csv(raw_path, index=False)
-    build_master(raw, rules).to_csv(master_path, index=False)
+    merchants = load_merchants(_rules_path(raw_path, rules_path))
+    build_master(raw, rules, merchants=merchants).to_csv(master_path, index=False)
 
 
 def rebuild_master(
@@ -155,7 +179,7 @@ def rebuild_master(
     raw = load_raw(raw_path, master_path)
     if raw.empty:
         return
-    _save(raw, raw_path, master_path, _rules_for(raw_path, rules_path))
+    _save(raw, raw_path, master_path, _rules_for(raw_path, rules_path), rules_path)
 
 
 def add_to_master(
@@ -174,7 +198,7 @@ def add_to_master(
     for col in EDIT_COLUMNS:
         fresh[col] = ""
     combined = pd.concat([raw, fresh], ignore_index=True) if len(raw) else fresh[STORE_COLUMNS]
-    _save(combined, raw_path, master_path, _rules_for(raw_path, rules_path))
+    _save(combined, raw_path, master_path, _rules_for(raw_path, rules_path), rules_path)
     return len(fresh), len(new_rows) - len(fresh)
 
 
@@ -199,4 +223,4 @@ def save_edits(
     automatic = automatic_category(raw.loc[ids].reset_index(), rules).values
     raw.loc[ids, "category_override"] = category.where(category.values != automatic, "").values
     raw.loc[ids, "notes"] = edits["Notes"].fillna("").astype(str).values
-    _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path, rules)
+    _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path, rules, rules_path)

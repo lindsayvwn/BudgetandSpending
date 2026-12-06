@@ -140,3 +140,23 @@ def test_one_description_with_two_amounts_becomes_two_subscriptions(tmp_path):
     assert set(master["Category"]) == {"Subscription"}
     # Nothing new on a second run.
     assert refresh_subscriptions(raw_p, master_p, rules_p) == []
+
+
+def test_monthly_bill_with_changing_amount_is_suggested_as_utilities(tmp_path):
+    from tracker.importers import read_bank_csv
+
+    amounts = [182.10, 165.40, 120.33, 80.12, 62.50, 55.00, 58.75, 61.20, 70.90, 98.44, 140.10, 176.95]
+    body = "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+    for month, amount in enumerate(amounts, start=1):
+        body += f"4156,{month}/15/2026,,NATIONAL GRID GAS 0042,{amount},,Posted,1,\n"
+    # Card payments repeat monthly with changing amounts too, but are never suggested.
+    for month in range(1, 13):
+        body += f"4156,{month}/20/2026,,CHASE CREDIT CRD AUTOPAY,{300 + month * 7},,Posted,1,CREDIT_CARD_PAYMENT\n"
+    raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
+    add_to_master(read_bank_csv(io.StringIO(body)), raw_p, master_p)
+    assert refresh_subscriptions(raw_p, master_p, rules_p) == ["National Grid Gas"]
+    rule = load_rules(rules_p)[0]
+    assert rule["category"] == "Utilities" and rule["frequency"] == "Monthly, amount varies"
+    assert rule["price_history"] == [] and rule["min_amount"] is None
+    master = pd.read_csv(master_p, keep_default_na=False)
+    assert set(master[master["Description"].str.startswith("NATIONAL")]["Category"]) == {"Utilities"}

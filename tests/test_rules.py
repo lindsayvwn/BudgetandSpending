@@ -211,3 +211,22 @@ def test_old_comma_patterns_are_converted_and_commas_now_stay_in_the_text(tmp_pa
     rule = clean_rule({"id": "r_t", "pattern": "Deposit - ACH TEKsystems, Inc. - ACH | Deposit - ACH TEKSYSTEMS",
                        "category": "Paycheck"})
     assert list(match_rules(rows, [rule])) == ["r_t", ""]
+
+
+def test_classification_rule_alone_and_description_rules_win():
+    rows = pd.DataFrame(
+        {
+            "description": ["EVERSOURCE", "NATIONAL GRID", "Netflix"],
+            "source": ["Bank Account"] * 3,
+            "transaction_date": ["2026-01-01"] * 3,
+            "classification": ["BILLS_UTILITIES", "BILLS_UTILITIES", ""],
+        }
+    )
+    rules = [
+        clean_rule({"id": "r_util", "classification": "utilities", "category": "Utilities"}),
+        clean_rule({"id": "r_grid", "pattern": "national grid", "category": "Gas bill"}),
+    ]
+    assert rules[0]["name"] == "Classification utilities"
+    assert list(match_rules(rows, rules)) == ["r_util", "r_grid", ""]
+    # Rows without a Classification column at all aren't matched by it.
+    assert list(match_rules(rows.drop(columns="classification"), rules[:1])) == ["", "", ""]

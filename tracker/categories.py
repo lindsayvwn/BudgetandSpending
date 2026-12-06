@@ -7,4 +7,5 @@ PRESET_CATEGORIES = [
     "Gas",
     "Paycheck",
     "Subscription",
+    "Utilities",
 ]
