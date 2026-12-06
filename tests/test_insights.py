@@ -3,6 +3,7 @@ import pandas as pd
 from tracker.insights import (
     by_category,
     cash_flow,
+    left_out_payments,
     months_covered,
     over_time,
     paycheck_rows,
@@ -31,12 +32,30 @@ M = master([
     ("2026-01-31", "Bank", "ACME PAYROLL", None, 2100.0, "", "ACME", "", "PAYCHECK"),
     ("2025-12-31", "Bank", "ACME PAYROLL", None, 1900.0, "Paycheck", "ACME", "", ""),
     ("2026-03-01", "Amazon", "Gift shop", 25.0, None, "", "", "", ""),
+    ("2026-03-05", "Bank", "CHASE CREDIT CRD AUTOPAY", 410.0, None, "", "", "", "BILLS_UTILITIES"),
+    ("2026-03-06", "Bank", "Card bill", 90.0, None, "Payment", "", "", "OTHER"),
+    ("2026-03-01", "Bank", "Landlord LLC", 1500.0, None, "Rent", "", "", "HOUSING"),
 ])
 
 
-def test_spending_rows_net_card_refunds_but_not_bank_transfers_or_card_payments():
+def test_spending_counts_only_money_going_out():
+    s = spending_rows(M, exclude_rent=True)
+    assert s["spent"].sum() == 120 + 40 + 60 + 25
+    assert (s["spent"] > 0).all()
+    assert "Amazon refund" not in set(s["Description"])
+    assert "CHASE CREDIT CRD AUTOPAY" not in set(s["Description"])
+    assert "Card bill" not in set(s["Description"])
+    assert "Landlord LLC" not in set(s["Description"])
+    assert spending_rows(M)["spent"].sum() == 120 + 40 + 60 + 25 + 1500
+
+
+def test_left_out_payments():
+    paid = left_out_payments(M)
+    assert sorted(paid["spent"]) == [90, 300, 410]
+
+
+def test_card_payments_never_count():
     s = spending_rows(M)
-    assert s["spent"].sum() == 120 + 40 - 10 + 60 + 25
     assert "Transfer from Venmo" not in set(s["Description"])
     assert "Chase card payment" not in set(s["Description"])
     assert "ACME PAYROLL" not in set(s["Description"])
@@ -45,9 +64,9 @@ def test_spending_rows_net_card_refunds_but_not_bank_transfers_or_card_payments(
 
 
 def test_by_category_sorted_with_share():
-    cats = by_category(spending_rows(M))
+    cats = by_category(spending_rows(M, exclude_rent=True))
     assert cats["category"].tolist() == ["Shopping", "Utilities", "Uncategorized"]
-    assert cats.loc[0, "spent"] == 150
+    assert cats.loc[0, "spent"] == 160
     assert round(cats["share"].sum(), 6) == 1
 
 
@@ -62,15 +81,16 @@ def test_paychecks_and_years():
 
 
 def test_spending_summary_for_a_year():
-    s = spending_summary(spending_rows(M), paycheck_rows(M), 2026, today=pd.Timestamp("2026-12-06"))
-    assert s["spent"] == 115
-    assert s["income"] == 4100 and s["net"] == 4100 - 115
+    spend = spending_rows(M, exclude_rent=True)
+    s = spending_summary(spend, paycheck_rows(M), 2026, today=pd.Timestamp("2026-12-06"))
+    assert s["spent"] == 125
+    assert s["income"] == 4100 and s["net"] == 4100 - 125
     assert s["top_category"]["name"] == "Utilities"
     assert s["biggest_purchase"]["spent"] == 60
     assert s["months"] == 12
-    assert s["vs_last_year"] == (115 - 120) / 120
-    all_time = spending_summary(spending_rows(M), paycheck_rows(M))
-    assert all_time["spent"] == 235 and all_time["vs_last_year"] is None
+    assert s["vs_last_year"] == (125 - 120) / 120
+    all_time = spending_summary(spend, paycheck_rows(M))
+    assert all_time["spent"] == 245 and all_time["vs_last_year"] is None
     assert all_time["top_merchant"]["name"] == "AMAZON"
 
 
@@ -82,16 +102,16 @@ def test_months_covered():
 
 
 def test_over_time_fills_empty_months():
-    s = spending_rows(M)
+    s = spending_rows(M, exclude_rent=True)
     months = over_time(s[s["year"] == 2026], "spent", "Month", 2026)
     assert len(months) == 12
-    assert months["value"].tolist()[:4] == [30, 60, 25, 0]
+    assert months["value"].tolist()[:4] == [40, 60, 25, 0]
     years = over_time(s, "spent", "Year")
     assert years["label"].tolist() == ["2025", "2026"]
 
 
 def test_cash_flow():
-    flow = cash_flow(spending_rows(M), paycheck_rows(M))
+    flow = cash_flow(spending_rows(M, exclude_rent=True), paycheck_rows(M))
     assert set(flow["kind"]) == {"Paychecks", "Spent"}
     jan = flow[flow["label"] == "Jan 2026"].set_index("kind")["value"]
-    assert jan["Paychecks"] == 4100 and jan["Spent"] == 30
+    assert jan["Paychecks"] == 4100 and jan["Spent"] == 40
