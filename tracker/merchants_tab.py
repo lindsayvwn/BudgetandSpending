@@ -48,11 +48,13 @@ bank account a row came from.)
 1. **Needs a merchant** lists descriptions without one, grouped by how they start, most common first.
    Check the suggested name, change it if needed, then pick **Save merchant** in the Action column.
    For checks, transfers and the like, pick **Not a merchant** so they stop showing up here.
+   **Fill in all suggestions** picks an Action for every row at once; change or blank out any you
+   disagree with. Nothing is saved until you click **Save choices**.
 2. You can shorten *Description contains* first, for example `AMAZON` instead of `AMAZON MKTPL`,
    so one entry covers more rows. Upper and lower case don't matter.
 3. Saving a name that already exists adds the pattern to it, so `AMAZON | Amazon.com` both become
    Amazon. You can also edit **Your merchants** directly; separate several patterns with `|`.
-4. Everything saves as soon as you change it, and Undo takes back the last change. A spending rule's
+4. **Your merchants** and **Not a merchant** save as soon as you change them. Undo takes back the last change. A spending rule's
    *Set Merchant to* wins over this list.
 """
 
@@ -91,7 +93,20 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         table = groups.head(MAX_GROUPS).copy()
         table["Merchant"] = table["Suggested"].where(~table["Not a merchant?"], "")
         table["Hint"] = table["Not a merchant?"].map(lambda x: "Check or transfer?" if x else "")
-        table["Action"] = ""
+        prefill = st.session_state.get("merchants_prefill", "")
+        if prefill == "all":
+            table["Action"] = table["Not a merchant?"].map(lambda x: "Not a merchant" if x else "Save merchant")
+        else:
+            table["Action"] = ""
+        b1, b2, _ = st.columns([1, 1, 3])
+        if b1.button("Fill in all suggestions", help="Sets every row's Action to its suggestion. Nothing is saved until you click Save."):
+            st.session_state["merchants_prefill"] = "all"
+            _bump("merchants_version")
+            st.rerun()
+        if b2.button("Clear choices"):
+            st.session_state["merchants_prefill"] = ""
+            _bump("merchants_version")
+            st.rerun()
         edited = st.data_editor(
             table[["Action", "Merchant", "Pattern", "Example", "Count", "Total", "Hint"]],
             hide_index=True,
@@ -100,7 +115,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
             disabled=["Example", "Count", "Total", "Hint"],
             column_config={
                 "Action": st.column_config.SelectboxColumn(
-                    "Action", options=ACTIONS, help="Pick one to save this row right away", width="small"
+                    "Action", options=ACTIONS, help="Pick one per row, then click Save choices below", width="medium"
                 ),
                 "Merchant": st.column_config.TextColumn("Merchant name", help="Suggested; change it if it's wrong"),
                 "Pattern": st.column_config.TextColumn(
@@ -115,9 +130,17 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         if len(groups) > MAX_GROUPS:
             st.caption(f"Showing the {MAX_GROUPS} most common. The rest appear as you go.")
         acted = edited[edited["Action"].fillna("") != ""]
-        if len(acted):
+        clicked = st.button(
+            f"Save {len(acted)} choice(s)" if len(acted) else "Save choices",
+            type="primary",
+            disabled=not len(acted),
+            key=f"save_needs_{version}",
+        )
+        if len(acted) and not clicked:
+            st.caption("Not saved yet. Click Save when you're done picking.")
+        if len(acted) and clicked:
             new_merchants, new_not = list(merchants), list(not_merchants)
-            saved, skipped = [], []
+            saved, skipped, unnamed = [], [], []
             for _, row in acted.iterrows():
                 pattern = str(row["Pattern"] or "").strip()
                 if not pattern:
@@ -128,16 +151,21 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                 else:
                     name = str(row["Merchant"] or "").strip()
                     if not name:
-                        st.warning(f"Type a merchant name for {pattern} first.")
+                        unnamed.append(pattern)
                         continue
                     new_merchants = add_mapping(new_merchants, name, pattern)
                     saved.append(f"{pattern} → {name}")
-            if saved or skipped:
+            if unnamed and not (saved or skipped):
+                st.warning("Type a merchant name for " + ", ".join(unnamed) + " first.")
+            elif saved or skipped:
                 parts = []
                 if saved:
                     parts.append("Saved " + ", ".join(saved))
                 if skipped:
                     parts.append("Marked as not a merchant: " + ", ".join(skipped))
+                if unnamed:
+                    parts.append("Left out (no merchant name): " + ", ".join(unnamed))
+                st.session_state["merchants_prefill"] = ""
                 _save(rules_path, ". ".join(parts) + ".", new_merchants, new_not)
 
     # --- Your merchants ---------------------------------------------------
