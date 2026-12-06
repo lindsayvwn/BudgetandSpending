@@ -149,3 +149,20 @@ def test_exclude_school():
     with_school = spending_rows(m)["spent"].sum()
     without = spending_rows(m, exclude_school=True)["spent"].sum()
     assert with_school - without == 840
+
+
+def test_ignore_single_transactions(tmp_path):
+    from tracker.insights import ignored_rows, load_ignored, load_not_spending, save_ignored, settings_path
+
+    m = M.copy()
+    m.index = [f"id{i}" for i in range(len(m))]
+    path = settings_path(tmp_path)
+    assert load_ignored(path) == []
+    save_ignored(path, ["id0", "id3"])  # Amazon 120 and Astound 60
+    assert load_not_spending(path) == ["FID BKG SVC LLC"]  # saving ignores keeps the default list
+    ignored = load_ignored(path)
+    full = spending_rows(m)["spent"].sum()
+    assert full - spending_rows(m, ignored=ignored)["spent"].sum() == 180
+    assert ignored_rows(m, ignored)["spent"].sum() == 180
+    save_ignored(path, [])
+    assert spending_rows(m, ignored=load_ignored(path))["spent"].sum() == full

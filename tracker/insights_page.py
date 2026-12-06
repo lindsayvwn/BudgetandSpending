@@ -15,6 +15,9 @@ from .insights import (
     in_year,
     is_rent,
     is_school,
+    ignored_rows,
+    load_ignored,
+    save_ignored,
     left_out_payments,
     load_not_spending,
     not_spending_rows,
@@ -45,6 +48,40 @@ _CSS = """
 .ins-card .s {font-size: 0.85rem; opacity: 0.75; margin: 0;}
 </style>
 """
+
+
+_CTX: dict = {}  # path and ignored ids, set by show_insights for the Ignore checkboxes
+
+
+def _ignore_table(rows: pd.DataFrame, key: str, height: int | None = None, by_date: bool = True) -> None:
+    """Rows with an Ignore checkbox; ticking or unticking saves at once."""
+    path, ignored = _CTX["path"], set(_CTX["ignored"])
+    show = rows.sort_values("date", ascending=False) if by_date else rows
+    # A fresh table after every save, so a tick never lands on the wrong row when rows come and go.
+    key = f"{key}_{len(ignored)}_{abs(hash(frozenset(ignored))) % 10**8}"
+    table = pd.DataFrame({
+        "Ignore": show.index.isin(ignored),
+        "Date": show["Date"].values,
+        "Company": show["Company"].values,
+        "Description": show["Description"].values,
+        "Category": show["Category"].fillna("").values,
+        "Amount": show["spent"].values,
+    }, index=show.index)
+    edited = st.data_editor(
+        table, hide_index=True, width="stretch", key=key, height=height,
+        disabled=["Date", "Company", "Description", "Category", "Amount"],
+        column_config={
+            "Ignore": st.column_config.CheckboxColumn(help="Tick to leave this transaction out of spending."),
+            "Amount": st.column_config.NumberColumn(format="dollar"),
+        },
+    )
+    ticked = set(edited.index[edited["Ignore"]])
+    new = (ignored - set(table.index)) | ticked
+    if new != ignored:
+        save_ignored(path, new)
+        st.session_state["ins_ignore_open"] = key.startswith("ins_ignore_")  # keep the list open to tick more
+        st.toast("Saved. Spending figures updated.")
+        st.rerun()
 
 
 def _usd(v: float | None, cents: bool = False) -> str:
@@ -252,11 +289,8 @@ def _category_detail(spend: pd.DataFrame, category: str, year: int | None) -> No
                 tooltip=[alt.Tooltip("label:N", title="Month"), alt.Tooltip("shown:N", title="Spent")],
             )
             st.altair_chart(chart.properties(height=220), width="stretch")
-        show = rows.sort_values("date", ascending=False)[["Date", "Company", "Description", "merchant", "spent", "Notes"]]
-        st.dataframe(
-            show.rename(columns={"merchant": "Merchant", "spent": "Spent"}), hide_index=True, width="stretch",
-            column_config={"Spent": st.column_config.NumberColumn(format="dollar")}, height=260,
-        )
+        st.caption("Tick Ignore to leave a transaction out of spending.")
+        _ignore_table(rows, key=f"ins_cat_ignore_{category}_{year}", height=260)
 
 
 def _cash_flow_chart(spend: pd.DataFrame, pay: pd.DataFrame, year: int | None) -> None:
@@ -379,9 +413,12 @@ def _paycheck_view(pay_all: pd.DataFrame, spend_all: pd.DataFrame, year: int | N
 # --- Page -------------------------------------------------------------------
 
 def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_spending: list[str],
-                   no_school: bool = False) -> None:
+                   no_school: bool = False, ignored=()) -> None:
     """Say what isn't counted, so the totals can be checked against the Data page."""
     bits = ["Only money going out is counted; refunds and other money coming in don't lower spending."]
+    mine = in_year(ignored_rows(master, ignored), year)
+    if len(mine):
+        bits.append(f"Ignored by you: {len(mine)} transaction(s) ({_usd(float(mine['spent'].sum()), cents=True)}).")
     skipped = in_year(not_spending_rows(master, not_spending), year)
     if len(skipped):
         per = skipped.groupby("item")["spent"].agg(["sum", "size"])
@@ -429,12 +466,39 @@ def _not_spending_editor(master: pd.DataFrame, items: list[str], path) -> None:
                          column_config={"Amount": st.column_config.NumberColumn(format="dollar")})
 
 
+def _ignore_editor(master: pd.DataFrame, year: int | None, candidates: pd.DataFrame, ignored: list[str]) -> None:
+    with st.expander(f"Ignore transactions ({len(ignored)} ignored)",
+                     expanded=st.session_state.pop("ins_ignore_open", False)):
+        st.caption(
+            "Tick Ignore on any transaction to leave it out of every spending figure; untick it to count it "
+            "again. Biggest first. You can also tick Ignore in a category's list (click a category in "
+            "Where the money went)."
+        )
+        search = st.text_input("Search", key="ins_ignore_search", placeholder="Search Description, Company or Category",
+                               label_visibility="collapsed")
+        mine = in_year(ignored_rows(master, ignored), year)
+        rows = pd.concat([mine, in_year(candidates, year)])
+        rows = rows[~rows.index.duplicated()]
+        if search.strip():
+            text = (rows["Description"].fillna("") + " " + rows["Company"].fillna("") + " "
+                    + rows["Category"].fillna("")).str.casefold()
+            rows = rows[text.str.contains(search.strip().casefold(), regex=False)]
+        rows = rows.assign(_ig=rows.index.isin(set(ignored))).sort_values(["_ig", "spent"], ascending=False)
+        rows = rows.head(300)
+        if rows.empty:
+            st.caption("No transactions match.")
+            return
+        _ignore_table(rows, key=f"ins_ignore_{year}_{search}", height=320, by_date=False)
+
+
 def show_insights(master: pd.DataFrame) -> None:
     st.markdown(_CSS, unsafe_allow_html=True)
     pay_all = paycheck_rows(master)
     years = years_in(spending_rows(master), pay_all)
     path = settings_path(DATA_DIR)
     not_spending = load_not_spending(path)
+    ignored = load_ignored(path)
+    _CTX.update(path=path, ignored=ignored)
 
     view_col, range_col, year_col, rent_col, school_col = st.columns([1.8, 1.8, 1.1, 1.3, 1.9],
                                                                      vertical_alignment="center")
@@ -449,9 +513,11 @@ def show_insights(master: pd.DataFrame) -> None:
                               help="Leave out every row whose Category is Rent, so you see what you control.")
     no_school = school_col.toggle("Exclude Carnegie Mellon", key="ins_no_school",
                                   help="Leave out Carnegie Mellon purchases (school, reimbursed later).")
-    spend_all = spending_rows(master, exclude_rent=no_rent, not_spending=not_spending, exclude_school=no_school)
-    _left_out_note(master, year, no_rent, not_spending, no_school)
+    spend_all = spending_rows(master, exclude_rent=no_rent, not_spending=not_spending, exclude_school=no_school,
+                              ignored=ignored)
+    _left_out_note(master, year, no_rent, not_spending, no_school, ignored)
     _not_spending_editor(master, not_spending, path)
+    _ignore_editor(master, year, spend_all, ignored)
 
     if view == "Paychecks":
         _paycheck_view(pay_all, spend_all, year)
