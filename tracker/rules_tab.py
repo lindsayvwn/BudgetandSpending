@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from .categories import PRESET_CATEGORIES, category_users, standard_categories
+from .categories import PRESET_CATEGORIES, category_users, visible_categories
 from .detect import describe, update_rules_from_data
 from .master import build_master, master_rows, rebuild_master
 from .checks import rule_overlaps
@@ -261,31 +261,42 @@ HOW_IT_WORKS = """
 """
 
 
-def _show_categories(rules: list[dict], rules_path: Path, custom: list[str]) -> None:
+def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, custom: list[str]) -> None:
+    """Every category in the pick lists, in one place, each removable unless a rule or merchant uses it."""
     hidden = load_hidden_categories(rules_path)
-    standard = standard_categories(hidden)
     merchants = load_merchants(rules_path)
-    with st.expander(f"Your categories ({len(custom) + len(standard)})"):
+    statement = raw["category"].fillna("").astype(str) if not raw.empty else pd.Series(dtype=str)
+    picked = raw["category_override"].fillna("").astype(str) if not raw.empty else pd.Series(dtype=str)
+    statement_counts = statement[statement != ""].str.strip().str.casefold().value_counts().to_dict()
+    standard = {c.casefold() for c in PRESET_CATEGORIES}
+    yours = {c.casefold() for c in custom}
+    names = visible_categories(hidden, custom, [r["category"] for r in rules], [m["category"] for m in merchants],
+                               statement, picked)
+    with st.expander(f"Your categories ({len(names)})"):
         st.caption(
-            "These show up in the Category lists on this tab, the Merchants tab and the master sheet. "
-            "They are saved in your rules file, so they never go to GitHub. A category can only be removed "
-            "when no rule and no merchant's Default Category uses it."
+            "Every category in the Category lists on this tab, the Merchants tab and the master sheet: the "
+            "standard ones, the ones from your statements (like Shopping from a Chase file) and the ones you added. "
+            "Remove takes it out of those lists. A category can't be removed while a rule or a merchant's Default "
+            "Category uses it. Saved in your rules file, never on GitHub."
         )
         with st.form("add_category", clear_on_submit=True, border=False):
             cols = st.columns([4, 1])
             new = cols[0].text_input("New category", placeholder="Mom's Wifi", label_visibility="collapsed")
             if cols[1].form_submit_button("Add category") and new.strip():
-                name = new.strip()
-                hidden_match = next((h for h in hidden if h.lower() == name.lower()), None)
+                name = " ".join(new.split())
+                hidden_match = next((h for h in hidden if h.casefold() == name.casefold()), None)
                 if hidden_match:
-                    _save_and_reload(rules, rules_path, f"Brought back the standard category {hidden_match}.",
+                    _save_and_reload(rules, rules_path, f"Brought back the category {hidden_match}.",
                                      hidden=[h for h in hidden if h != hidden_match])
-                elif name.lower() in {c.lower() for c in custom + PRESET_CATEGORIES}:
+                elif name.casefold() in {c.casefold() for c in names}:
                     st.info(f"{name} is already a category.")
                 else:
                     _save_and_reload(rules, rules_path, f"Added the category {name}.", categories=custom + [name])
 
-        def row(name: str, kind: str) -> None:
+        for name in names:
+            key = name.casefold()
+            kind = "Standard" if key in standard else "Yours" if key in yours else (
+                "From statements" if key in statement_counts else "Picked on transactions")
             cols = st.columns([3, 1, 2])
             cols[0].write(name)
             cols[1].caption(kind)
@@ -293,18 +304,18 @@ def _show_categories(rules: list[dict], rules_path: Path, custom: list[str]) -> 
             if users:
                 shown = ", ".join(users[:3]) + (f" and {len(users) - 3} more" if len(users) > 3 else "")
                 cols[2].caption(f"Used by {shown}")
-            elif cols[2].button("Remove", key=f"remove_cat_{name}"):
-                if kind == "Standard":
-                    _save_and_reload(rules, rules_path, f"Removed the standard category {name}.", hidden=hidden + [name])
-                else:
-                    _save_and_reload(rules, rules_path, f"Removed the category {name}.",
-                                     categories=[c for c in custom if c != name])
-
-        for name in sorted(standard + custom, key=str.lower):
-            row(name, "Standard" if name in standard else "Yours")
+                continue
+            if cols[2].button("Remove", key=f"remove_cat_{name}",
+                              help=f"{statement_counts[key]} transaction(s) keep it from the statement until you "
+                              "change them" if key in statement_counts else None):
+                _save_and_reload(
+                    rules, rules_path, f"Removed the category {name}.",
+                    categories=[c for c in custom if c.casefold() != key],
+                    hidden=hidden + [name] if key not in yours or key in standard or key in statement_counts else hidden,
+                )
         if hidden:
-            st.caption("Removed standard categories. Add one again by typing its name above: "
-                       + ", ".join(sorted(hidden, key=str.lower)) + ".")
+            st.caption("Removed: " + ", ".join(sorted(hidden, key=str.lower))
+                       + ". Type one in the box above and click Add category to bring it back.")
 
 
 def _show_rejected(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejected: list[str]) -> None:
@@ -341,16 +352,18 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     with st.expander("How it works", expanded=False):
         st.markdown(HOW_IT_WORKS)
 
-    _show_categories(rules, rules_path, custom)
+    _show_categories(raw, rules, rules_path, custom)
 
     master = build_master(raw, rules, with_rule=True, merchants=load_merchants(rules_path)) if not raw.empty else None
     counts = master["Rule"][master["Rule"] != ""].value_counts().to_dict() if master is not None else {}
 
     companies = sorted(set(raw["source"].dropna()) - {""}) if not raw.empty else []
-    categories = set(standard_categories(load_hidden_categories(rules_path))) | set(custom) | {r["category"] for r in rules}
-    if master is not None:
-        categories |= set(master["Category"].dropna())
-    categories = sorted(categories - {""}, key=str.lower)
+    categories = visible_categories(
+        load_hidden_categories(rules_path),
+        custom,
+        [r["category"] for r in rules],
+        master["Category"].dropna() if master is not None else [],
+    )
 
     _show_rule_builder(master, rules, rules_path, categories, companies, raw)
 

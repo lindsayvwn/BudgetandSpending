@@ -9,7 +9,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from tracker.categories import standard_categories
+from tracker.categories import visible_categories
 from tracker.companies import DETECT, LAYOUTS, add_company, companies_path, load_companies, read_statement
 from tracker.master import (
     DEFAULT_MASTER_PATH,
@@ -161,10 +161,11 @@ with spending_tab:
     master = build_master(raw, rules, with_rule=True, merchants=load_merchants(RULES_PATH))
     rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
     master["Rule"] = master["Rule"].map(lambda rid: rule_names.get(rid, ""))
-    category_choices = sorted(
-        (set(standard_categories(load_hidden_categories(RULES_PATH))) | set(load_categories(RULES_PATH)) | set(master["Category"].dropna())
-         | {r["category"] for r in rules}) - {""},
-        key=str.lower,
+    category_choices = visible_categories(
+        load_hidden_categories(RULES_PATH),
+        load_categories(RULES_PATH),
+        [r["category"] for r in rules],
+        master["Category"].dropna(),
     )
     tab_rows = {tab: rows_for_tab(master, tab) for tab in SHEET_TABS}
     tabs = st.tabs([f"{tab} ({len(tab_rows[tab])})" for tab in SHEET_TABS])

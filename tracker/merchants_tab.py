@@ -21,7 +21,7 @@ from .merchants import (
     merchants_in_category,
     needs_merchant,
 )
-from .categories import standard_categories
+from .categories import merge_categories, visible_categories
 from .rules import (
     load_categories,
     load_hidden_categories,
@@ -71,21 +71,6 @@ def filter_groups(groups: pd.DataFrame, text: str) -> pd.DataFrame:
     return groups[haystack.str.contains(text, regex=False)]
 
 
-def counts_by_key(raw_rows: pd.DataFrame, merchants: list[dict], rules: list[dict]) -> dict[str, int]:
-    """Rows named by each rule ("r:<id>") and by each Merchants-tab name."""
-    counts: dict[str, int] = {}
-    if not len(raw_rows):
-        return counts
-    names = merchant_names(raw_rows, merchants)
-    matched = match_rules(raw_rows, rules)
-    from_rule = {r["id"]: r.get("merchant") for r in rules}
-    for rid, name in zip(matched, names):
-        key = f"r:{rid}" if rid and from_rule.get(rid) else name
-        if key:
-            counts[key] = counts.get(key, 0) + 1
-    return counts
-
-
 HOW = """
 The bank's Description is messy, like `WDRL-POS VZWRLSS*APOCC V 899`. Tell the app once which
 business it is and it fills the **Merchant** column on the master sheet for every matching row.
@@ -133,10 +118,12 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         return
 
     merchants = [clean_merchant(m) for m in load_merchants(rules_path)]
-    category_choices = sorted(
-        (set(standard_categories(load_hidden_categories(rules_path))) | set(load_categories(rules_path)) | {r["category"] for r in load_rules(rules_path)}
-         | {m["category"] for m in merchants} | set(raw["category"].fillna("").astype(str))) - {""},
-        key=str.lower,
+    category_choices = visible_categories(
+        load_hidden_categories(rules_path),
+        load_categories(rules_path),
+        [r["category"] for r in load_rules(rules_path)],
+        [m["category"] for m in merchants],
+        raw["category"].fillna("").astype(str),
     )
     category_column = st.column_config.SelectboxColumn(
         "Default Category",
@@ -249,11 +236,12 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
     # --- Your merchants ---------------------------------------------------
     rules = load_rules(rules_path)
     every = merchant_table(merchants, rules)
-    st.markdown(f"##### Your merchants ({len({r['name'].casefold() for r in every})})")
+    st.markdown(f"##### Your merchants ({len(every)})")
     st.caption(
-        "Merchant names from this tab and from spending rules' *Set Merchant to*, A to Z. "
-        "Change a name in either place and it changes here too. Rows set by a rule: rename the merchant here, "
-        "or delete the row to clear the rule's merchant (the rule stays). Change a rule's text on the Spending Rules tab."
+        "Every merchant name, A to Z, once each, whether it's saved on this tab, set by spending rules' "
+        "*Set Merchant to*, or both (*Set by* says which). Renaming one here renames it everywhere. Deleting one "
+        "removes it from this tab and clears it on its rules (the rules stay). A rule's text only changes on the "
+        "Spending Rules tab. Saving a name that already exists adds to it instead of making a second one."
     )
     raw_rows = master_rows(raw)
     clashes = merchant_clashes(raw_rows, rules, merchants)
@@ -263,12 +251,8 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
             "Rename one so they agree."
         )
         st.dataframe(clashes, hide_index=True, width="stretch")
-    counts = counts_by_key(raw_rows, merchants, rules)
-    rule_merchant = {f"r:{r['id']}": r["merchant"] for r in rules}
-    name_rows: dict[str, int] = {}
-    for key, n in counts.items():
-        name = rule_merchant.get(key, key)
-        name_rows[name] = name_rows.get(name, 0) + n
+    name_rows = master["Merchant"].fillna("").astype(str).str.upper()
+    name_rows = name_rows[name_rows != ""].value_counts().to_dict()
     for odd, meant in similar_names([r["name"] for r in every], name_rows):
         cols = st.columns([5, 2])
         cols[0].warning(f"**{odd}** looks like a misspelling of **{meant}**.")
@@ -299,7 +283,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                 "Pattern": r["pattern"],
                 "Category": r["category"],
                 "Set by": r["set_by"],
-                "Rows": counts.get(r["key"], 0) if r["set_by"] != MERCHANTS_TAB else counts.get(r["name"], 0),
+                "Rows": name_rows.get(r["name"].upper(), 0),
             }
             for r in shown
         ],
@@ -345,8 +329,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         "default categories and your own changes. Read only: change merchants above, or a transaction's "
         "Category on the master sheet."
     )
-    used = sorted({c for c in master["Category"].fillna("") if c} | {m["category"] for m in merchants if m["category"]},
-                  key=str.lower)
+    used = merge_categories(master["Category"].fillna(""), [m["category"] for m in merchants])
     if used:
         pick = st.selectbox("Category", used, key="merchants_by_category")
         by_cat = merchants_in_category(master, merchants, pick)

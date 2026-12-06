@@ -220,8 +220,20 @@ def save_hidden_categories(path: Path, hidden: list[str]) -> None:
 
 
 def load_categories(path: Path) -> list[str]:
-    """Category choices you added yourself."""
-    return [str(c) for c in _read_file(path).get("categories", [])]
+    """Category choices you added yourself, leaving out repeats and the standard ones.
+
+    A category you added before it became standard (like Utilities) would otherwise be listed twice.
+    """
+    from .categories import PRESET_CATEGORIES
+
+    seen = {c.casefold() for c in PRESET_CATEGORIES}
+    out = []
+    for c in _read_file(path).get("categories", []):
+        name = " ".join(str(c).split())
+        if name and name.casefold() not in seen:
+            seen.add(name.casefold())
+            out.append(name)
+    return out
 
 
 def save_rules(

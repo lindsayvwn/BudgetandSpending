@@ -58,7 +58,9 @@ rather than editing the CSV in Excel.
 
 The standard categories (Gas, Paycheck, Subscription, Utilities) live in
 `tracker/categories.py`. On the Spending Rules tab, **Your categories** lists
-them with the ones you added. Any of them can be removed, but only when no rule
+every category in the pick lists once: the standard ones, the ones your
+statements bring in (like Shopping or Travel from a Chase file), the ones
+picked on transactions and the ones you added. Any of them can be removed, but only when no rule
 and no merchant's Default Category uses it. The list says which rule or merchant
 is using it. A removed standard category is saved in `rules.json` (so it stays
 off GitHub), and typing its name in Add category brings it back.
@@ -183,9 +185,10 @@ row came from.)
   points to it. Several patterns go in one cell, separated by `|`, like
   `AMAZON|AMZN` = Amazon, or `VENMO - PAYMENT` = Venmo.
 
-* **Your merchants** shows every merchant name, A to Z, with a filter box:
-  the ones saved on this tab and the ones spending rules set with *Set
-  Merchant to* (the **Set by** column says which). Renaming a rule's merchant
+* **Your merchants** shows every merchant name once, A to Z, with a filter
+  box: the ones saved on this tab and the ones spending rules set with *Set
+  Merchant to*. A name set in both places is one row (the **Set by** column
+  says where it comes from), and saving a name that already exists adds to it. Renaming a rule's merchant
   here changes the rule; deleting that row clears the rule's merchant but
   keeps the rule. A rule's text only changes on the Spending Rules tab.
 * Merchant names are saved in capitals, so `Exxon` becomes `EXXON` and one
