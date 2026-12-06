@@ -11,11 +11,19 @@ or whose Description reads like one (e.g. "CHASE CREDIT CRD AUTOPAY").
 
 Rent (Category Rent) can be left out with `exclude_rent`.
 
+Some money going out isn't spending at all, like moving money into an
+investment account (FID BKG SVC LLC is Fidelity). Those are kept in a list in
+data/insights.json: a row is left out when its Description contains an entry,
+or its Merchant or Category is one (case doesn't matter).
+
 Paychecks come from the Income tab (Classification PAYCHECK or Category
 Paycheck): each row's Incoming.
 """
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pandas as pd
 
@@ -63,11 +71,74 @@ def left_out_payments(master: pd.DataFrame) -> pd.DataFrame:
     return _with_dates(rows[rows["spent"] > 0])
 
 
-def spending_rows(master: pd.DataFrame, exclude_rent: bool = False) -> pd.DataFrame:
+DEFAULT_NOT_SPENDING = ["FID BKG SVC LLC"]
+
+
+def settings_path(data_dir: Path) -> Path:
+    return Path(data_dir) / "insights.json"
+
+
+def load_not_spending(path: Path) -> list[str]:
+    """What's never counted as spending. Starts with Fidelity transfers until you change it."""
+    path = Path(path)
+    if not path.exists():
+        return list(DEFAULT_NOT_SPENDING)
+    try:
+        items = json.loads(path.read_text(encoding="utf-8")).get("not_spending", [])
+    except (ValueError, OSError):
+        return list(DEFAULT_NOT_SPENDING)
+    return [str(i).strip() for i in items if str(i).strip()]
+
+
+def save_not_spending(path: Path, items: list[str]) -> None:
+    path = Path(path)
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}
+    seen, clean = set(), []
+    for i in items:
+        i = str(i).strip()
+        if i and i.casefold() not in seen:
+            seen.add(i.casefold())
+            clean.append(i)
+    data["not_spending"] = clean
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def not_spending_match(master: pd.DataFrame, items) -> pd.Series:
+    """For each row, the first entry of `items` it matches, or ""."""
+    hit = pd.Series("", index=master.index, dtype=object)
+    if master.empty:
+        return hit
+    description = master["Description"].fillna("").astype(str).str.casefold()
+    merchant = master["Merchant"].fillna("").astype(str).str.strip().str.casefold()
+    category = master["Category"].fillna("").astype(str).str.strip().str.casefold()
+    for item in reversed([str(i).strip() for i in items or [] if str(i).strip()]):
+        key = item.casefold()
+        match = description.str.contains(key, regex=False) | (merchant == key) | (category == key)
+        hit[match] = item
+    return hit
+
+
+def not_spending_rows(master: pd.DataFrame, items) -> pd.DataFrame:
+    """Money-out rows left out because they match the not-spending list, with `spent` and `item`."""
+    rows = master[(sheet_of(master) == EXPENDITURE) & ~is_card_payment(master)].copy()
+    rows["item"] = not_spending_match(rows, items)
+    rows["spent"] = _money(rows["Outgoing"])
+    return _with_dates(rows[(rows["item"] != "") & (rows["spent"] > 0)])
+
+
+def spending_rows(master: pd.DataFrame, exclude_rent: bool = False, not_spending=()) -> pd.DataFrame:
     """Expenditure rows with money going out, as a positive `spent` column."""
     keep = (sheet_of(master) == EXPENDITURE) & ~is_card_payment(master)
     if exclude_rent:
         keep &= ~is_rent(master)
+    if not_spending:
+        keep &= not_spending_match(master, not_spending) == ""
     rows = master[keep].copy()
     rows["spent"] = _money(rows["Outgoing"])
     rows = rows[rows["spent"] > 0]

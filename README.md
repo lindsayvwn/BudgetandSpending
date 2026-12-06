@@ -103,7 +103,12 @@ so no month comes out negative. Credit card payments are left out so a
 purchase isn't counted twice (once on the card, again when the bill is paid):
 the Credit Card Payments tab, any row with Category Payment or Credit Card
 Payment, and bank rows that read like a card payment (e.g. "CREDIT CRD
-AUTOPAY"). A note under the filters says how many were left out. Turn on
+AUTOPAY"). A note under the filters says how many were left out. Money going out that isn't spending, like moving money into Fidelity
+(**FID BKG SVC LLC**), is left out too. The list lives under **Not counted as
+spending** on the Insights page (saved in `data/insights.json`): a row is left
+out when its Description contains an entry, or its Merchant or Category is
+one. It starts with FID BKG SVC LLC, and the note under the filters says what
+was left out and how much. Turn on
 **Exclude rent** to leave out every row with Category Rent. Paychecks are the
 Income tab rows (Classification PAYCHECK or Category Paycheck).
 
