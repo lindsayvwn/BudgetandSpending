@@ -9,7 +9,8 @@ the card, again when the bill is paid): rows on the Credit Card Payments tab,
 plus any row whose Category is a card payment (Payment, Credit Card Payment)
 or whose Description reads like one (e.g. "CHASE CREDIT CRD AUTOPAY").
 
-Rent (Category Rent) can be left out with `exclude_rent`.
+Rent (Category Rent) can be left out with `exclude_rent`, and Carnegie
+Mellon purchases (school, reimbursed later) with `exclude_school`.
 
 Some money going out isn't spending at all, like moving money into an
 investment account (FID BKG SVC LLC is Fidelity). Those are kept in a list in
@@ -47,6 +48,7 @@ def _with_dates(df: pd.DataFrame) -> pd.DataFrame:
 CARD_PAYMENT_CATEGORIES = {"payment", "payments", "credit card payment", "credit card payments", "card payment"}
 CARD_PAYMENT_WORDS = r"CREDIT CRD|CRCARDPMT|CREDIT CARD PAY|CARD PAYMENT|CARDMEMBER SERV|PAYMENT THANK YOU|EPAY.*CARD"
 RENT_CATEGORIES = {"rent"}
+SCHOOL_WORDS = "CARNEGIE MELLON"  # school costs that get reimbursed
 
 
 def is_card_payment(master: pd.DataFrame) -> pd.Series:
@@ -62,6 +64,12 @@ def is_card_payment(master: pd.DataFrame) -> pd.Series:
 
 def is_rent(rows: pd.DataFrame) -> pd.Series:
     return rows["Category"].fillna("").astype(str).str.strip().str.lower().isin(RENT_CATEGORIES)
+
+
+def is_school(rows: pd.DataFrame) -> pd.Series:
+    """Carnegie Mellon purchases (school, reimbursed later), by Description or Merchant."""
+    text = rows["Description"].fillna("").astype(str) + " " + rows["Merchant"].fillna("").astype(str)
+    return text.str.upper().str.contains(SCHOOL_WORDS, regex=False)
 
 
 def left_out_payments(master: pd.DataFrame) -> pd.DataFrame:
@@ -132,11 +140,14 @@ def not_spending_rows(master: pd.DataFrame, items) -> pd.DataFrame:
     return _with_dates(rows[(rows["item"] != "") & (rows["spent"] > 0)])
 
 
-def spending_rows(master: pd.DataFrame, exclude_rent: bool = False, not_spending=()) -> pd.DataFrame:
+def spending_rows(master: pd.DataFrame, exclude_rent: bool = False, not_spending=(),
+                  exclude_school: bool = False) -> pd.DataFrame:
     """Expenditure rows with money going out, as a positive `spent` column."""
     keep = (sheet_of(master) == EXPENDITURE) & ~is_card_payment(master)
     if exclude_rent:
         keep &= ~is_rent(master)
+    if exclude_school:
+        keep &= ~is_school(master)
     if not_spending:
         keep &= not_spending_match(master, not_spending) == ""
     rows = master[keep].copy()
