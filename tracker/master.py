@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from .importers import BANK_SOURCE, RAW_COLUMNS
-from .rules import default_rules_path, load_rules, match_rules, rule_categories
+from .rules import default_rules_path, load_rules, match_rules, rule_categories, rule_field
 from .spending import match_credits_to_sales
 
 # Card rows that make it onto the master sheet (see spending.py for the rules).
@@ -119,7 +119,7 @@ def build_master(raw: pd.DataFrame, rules: list[dict] | None = None, with_rule: 
             "Incoming": incoming.round(2),
             "Remuneration": "",
             "Category": override.where(override != "", automatic_category(rows, rules)),
-            "Merchant": "",
+            "Merchant": rule_field(rows, rules, "merchant").values if len(rows) else "",
             "Notes": rows["notes"].fillna(""),
             "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
             "Classification": rows["classification"].fillna(""),

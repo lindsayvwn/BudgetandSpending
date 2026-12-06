@@ -173,3 +173,22 @@ def test_min_only_amount_limit():
     )
     rules = [clean_rule({"id": "r_big", "pattern": "shell", "min_amount": 50, "category": "Road trip"})]
     assert list(match_rules(rows, rules)) == ["", "r_big"]
+
+
+def test_rule_sets_merchant_and_paycheck_goes_to_income(tmp_path):
+    from tracker.sheets import INCOME, rows_for_tab
+
+    raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
+    save_rules([{"pattern": "DEPOSIT - ACH ACME", "category": "Paycheck", "merchant": "ACME Corp"}], rules_p)
+    bank = (
+        "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+        "4156,11/15/2026,,DEPOSIT - ACH ACME PAYROLL 1234,,2500,Posted,1,TRANSFER\n"
+        "4156,11/16/2026,,Transfer from Venmo,,50,Posted,1,TRANSFER\n"
+    )
+    add_to_master(read_bank_csv(io.StringIO(bank)), raw_p, master_p)
+    m = pd.read_csv(master_p, keep_default_na=False).set_index("Description")
+    assert m.loc["DEPOSIT - ACH ACME PAYROLL 1234", "Merchant"] == "ACME Corp"
+    assert m.loc["DEPOSIT - ACH ACME PAYROLL 1234", "Category"] == "Paycheck"
+    assert m.loc["Transfer from Venmo", "Merchant"] == ""
+    master = build_master(load_raw(raw_p, master_p), load_rules(rules_p))
+    assert list(rows_for_tab(master, INCOME)["Description"]) == ["DEPOSIT - ACH ACME PAYROLL 1234"]
