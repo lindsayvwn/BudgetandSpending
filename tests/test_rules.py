@@ -230,3 +230,21 @@ def test_classification_rule_alone_and_description_rules_win():
     assert list(match_rules(rows, rules)) == ["r_util", "r_grid", ""]
     # Rows without a Classification column at all aren't matched by it.
     assert list(match_rules(rows.drop(columns="classification"), rules[:1])) == ["", "", ""]
+
+
+def test_filter_and_merge_filtered_edits():
+    from tracker.rules import clean_rule
+    from tracker.rules_tab import filter_rules, merge_filtered
+
+    a = clean_rule({"id": "a", "pattern": "Hulu", "category": "Subscription"})
+    b = clean_rule({"id": "b", "pattern": "National Grid", "category": "Utilities"})
+    c = clean_rule({"id": "c", "pattern": "Netflix", "category": "Subscription", "status": "Retired"})
+    rules = [a, b, c]
+    assert filter_rules(rules, "grid") == [b]
+    assert filter_rules(rules, categories=["Subscription"]) == [a, c]
+    assert filter_rules(rules, categories=["Subscription"], statuses=["Retired"]) == [c]
+    shown = filter_rules(rules, categories=["Subscription"])
+    # Edit a, delete c, add d: b was hidden and stays.
+    a2 = {**a, "notes": "family plan"}
+    d = clean_rule({"id": "d", "pattern": "Max", "category": "Subscription"})
+    assert merge_filtered(rules, shown, [a2, d]) == [a2, b, d]

@@ -129,11 +129,16 @@ VARIABLE_FREQUENCY = "Monthly, amount varies"
 VARIABLE_CATEGORY = "Utilities"
 
 
+MIN_STEADY_BILLS = 6  # this many monthly bills count as a bill however much the amount moves
+
+
 def _check_variable(charges: pd.DataFrame, latest: pd.Timestamp) -> tuple[str, bool] | None:
     """A monthly bill whose amount moves around (utilities go up in winter).
 
     Needs 4+ charges, about one a month (at least 75% of gaps 20 to 40 days), and
-    the biggest bill no more than 5 times the smallest.
+    the biggest bill no more than 5 times the smallest. Heating bills can swing
+    far more than that between summer and winter, so the size limit is dropped
+    when the bank calls it UTILITIES or there are 6+ monthly charges in a row.
     """
     charges = charges.sort_values("date")
     if len(charges) < 4:
@@ -141,7 +146,8 @@ def _check_variable(charges: pd.DataFrame, latest: pd.Timestamp) -> tuple[str, b
     gaps = charges["date"].diff().dt.days.iloc[1:]
     if gaps.between(20, 40).mean() < 0.75:
         return None
-    if charges["amount"].max() > 5 * charges["amount"].min():
+    utility = charges["classification"].str.contains("UTIL").any() if "classification" in charges else False
+    if charges["amount"].max() > 5 * charges["amount"].min() and not (utility or len(charges) >= MIN_STEADY_BILLS):
         return None
     stopped = (latest - charges["date"].iloc[-1]).days > FREQUENCIES["Monthly"][3]
     return VARIABLE_FREQUENCY, stopped

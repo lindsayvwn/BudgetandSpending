@@ -160,3 +160,28 @@ def test_monthly_bill_with_changing_amount_is_suggested_as_utilities(tmp_path):
     assert rule["price_history"] == [] and rule["min_amount"] is None
     master = pd.read_csv(master_p, keep_default_na=False)
     assert set(master[master["Description"].str.startswith("NATIONAL")]["Category"]) == {"Utilities"}
+
+
+def test_bill_that_swings_more_than_5x_is_still_found(tmp_path):
+    """Real National Grid bills: about $25 in summer, almost $400 in winter, no Classification."""
+    from tracker.importers import read_bank_csv
+
+    amounts = [290.52, 393.28, 348.21, 221.15, 126.67, 40.66, 36.46, 27.12, 25.92, 27.12, 29.49]
+    body = "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+    for month, amount in enumerate(amounts, start=1):
+        body += f"4156,{month}/18/2026,,National Grid,{amount},,Posted,1,\n"
+    raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
+    add_to_master(read_bank_csv(io.StringIO(body)), raw_p, master_p)
+    assert refresh_subscriptions(raw_p, master_p, rules_p) == ["National Grid"]
+    assert load_rules(rules_p)[0]["category"] == "Utilities"
+
+
+def test_few_wildly_different_charges_are_not_a_bill(tmp_path):
+    from tracker.importers import read_bank_csv
+
+    body = "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+    for month, amount in enumerate([12.00, 250.00, 18.00, 140.00], start=1):
+        body += f"4156,{month}/18/2026,,CORNER STORE,{amount},,Posted,1,\n"
+    raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
+    add_to_master(read_bank_csv(io.StringIO(body)), raw_p, master_p)
+    assert refresh_subscriptions(raw_p, master_p, rules_p) == []
