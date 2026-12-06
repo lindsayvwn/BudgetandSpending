@@ -5,5 +5,6 @@ Add new choices to this list and they show up in the app's dropdown.
 
 PRESET_CATEGORIES = [
     "Gas",
+    "Paycheck",
     "Subscription",
 ]
