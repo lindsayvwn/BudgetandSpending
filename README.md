@@ -123,6 +123,21 @@ to keep a rule exactly as you set it.
 
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 
+## Master sheet tabs and filters
+
+The master sheet in the app has a search box (words or amounts, like
+`verizon` or `19.99`) and filters for Company, Category, dates and amount.
+They apply to every tab:
+
+* **Expenditure**: every row not in the tabs below.
+* **Income**: Classification `PAYCHECK`, or Category `Paycheck`.
+* **Credit Card Payments**: Classification starting with `CREDIT_CA`
+  (such as `CREDIT_CARD_PAYMENT`).
+* **Master**: all rows.
+
+You can change Category and Notes in any tab; click **Save changes** before
+changing the filters. The saved `master_transactions.csv` still holds every row.
+
 ## How spending is counted
 
 * Only rows with Type **Sale** count as spending.
