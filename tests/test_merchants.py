@@ -26,19 +26,19 @@ def setup(tmp_path):
 
 
 def test_suggestions():
-    assert suggest_name("WDRL-POS VZWRLSS") == "Verizon"
-    assert suggest_name("AMAZON MKTPL") == "Amazon"
-    assert suggest_name("Amazon.com") == "Amazon"
-    assert suggest_name("VENMO - PAYMENT") == "Venmo"
-    assert suggest_name("DEPOSIT - ACH TEKsystems, Inc.") == "Teksystems"
-    assert suggest_name("Commerce Insurance") == "Commerce Insurance"
+    assert suggest_name("WDRL-POS VZWRLSS") == "VERIZON"
+    assert suggest_name("AMAZON MKTPL") == "AMAZON"
+    assert suggest_name("Amazon.com") == "AMAZON"
+    assert suggest_name("VENMO - PAYMENT") == "VENMO"
+    assert suggest_name("DEPOSIT - ACH TEKsystems, Inc.") == "TEKSYSTEMS"
+    assert suggest_name("Commerce Insurance") == "COMMERCE INSURANCE"
 
 
 def test_needs_merchant_groups_and_flags_checks(tmp_path):
     raw_p, master_p, _ = setup(tmp_path)
     groups = needs_merchant(build_master(load_raw(raw_p, master_p)), []).set_index("Pattern")
     assert groups.loc["Check", "Count"] == 2 and bool(groups.loc["Check", "Not a merchant?"])
-    assert groups.loc["VZWRLSS*APOCC V", "Suggested"] == "Verizon"
+    assert groups.loc["VZWRLSS*APOCC V", "Suggested"] == "VERIZON"
     assert not bool(groups.loc["Verizon", "Not a merchant?"])
 
 
@@ -54,10 +54,10 @@ def test_mappings_fill_merchant_column_and_survive_rule_saves(tmp_path):
     assert load_merchants(rules_p) == merchants and load_not_merchants(rules_p) == ["check"]
     rebuild_master(raw_p, master_p)
     m = pd.read_csv(master_p, keep_default_na=False).set_index("Description")
-    assert m.loc["WDRL-POS VZWRLSS*APOCC V 899 HEATHROW", "Merchant"] == "Verizon"
-    assert m.loc["Verizon", "Merchant"] == "Verizon"
-    assert m.loc["Amazon.com*CD34", "Merchant"] == "Amazon"
-    assert m.loc["VENMO - PAYMENT 1023", "Merchant"] == "Venmo"  # from the spending rule
+    assert m.loc["WDRL-POS VZWRLSS*APOCC V 899 HEATHROW", "Merchant"] == "VERIZON"
+    assert m.loc["Verizon", "Merchant"] == "VERIZON"
+    assert m.loc["Amazon.com*CD34", "Merchant"] == "AMAZON"
+    assert m.loc["VENMO - PAYMENT 1023", "Merchant"] == "VENMO"  # from the spending rule
     assert m.loc["Check #166", "Merchant"] == ""
     master = build_master(load_raw(raw_p, master_p), load_rules(rules_p), merchants=load_merchants(rules_p))
     assert needs_merchant(master, load_not_merchants(rules_p)).empty
@@ -69,3 +69,59 @@ def test_bank_prefixes_are_dropped_from_patterns():
     assert merchant_key("Deposit - ACH TEKsystems, Inc. - ACH") == "TEKsystems, Inc."
     assert merchant_key("WDRL-ACH COMCAST-XFINITY 8155") == "COMCAST-XFINITY"
     assert merchant_key("Check #166") == "Check"
+
+
+def test_merchant_table_lists_both_sources_a_to_z_and_edits_reach_rules():
+    from tracker.merchants import apply_merchant_edits, filter_merchant_table, merchant_table
+    from tracker.rules import clean_rule
+
+    merchants = [{"name": "Verizon", "pattern": "VZWRLSS"}, {"name": "Amazon", "pattern": "AMZN"}]
+    rules = [
+        clean_rule({"id": "w", "name": "Mom's wifi", "pattern": "Verizon", "min_amount": 19.99,
+                    "max_amount": 19.99, "category": "Utilities", "merchant": "Mom's Wifi"}),
+        clean_rule({"id": "p", "pattern": "DEPOSIT - ACH ACME", "category": "Paycheck", "merchant": "acme"}),
+        clean_rule({"id": "h", "pattern": "HULU", "category": "Subscription"}),
+    ]
+    table = merchant_table(merchants, rules)
+    assert [r["name"] for r in table] == ["ACME", "AMAZON", "MOM'S WIFI", "VERIZON"]
+    assert table[0]["set_by"] == "Rule: DEPOSIT - ACH ACME"
+    assert [r["name"] for r in filter_merchant_table(table, "wifi")] == ["MOM'S WIFI"]
+
+    # Rename a rule's merchant, delete Amazon, add Venmo, try to change a rule's text.
+    edited = [
+        {"key": "r:p", "name": "ACME Corp", "pattern": "DEPOSIT - ACH ACME"},
+        {"key": "r:w", "name": "Mom's Wifi", "pattern": "something else"},
+        {"key": "m:0", "name": "Verizon", "pattern": "VZWRLSS|VERIZON"},
+        {"key": "", "name": "Venmo", "pattern": "VENMO - PAYMENT"},
+    ]
+    new_m, new_r, ignored = apply_merchant_edits(merchants, rules, table, edited)
+    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS | VERIZON"}, {"name": "VENMO", "pattern": "VENMO - PAYMENT"}]
+    by_id = {r["id"]: r for r in new_r}
+    assert by_id["p"]["merchant"] == "ACME CORP" and by_id["w"]["pattern"] == "Verizon"
+    assert ignored == ["Mom's wifi"]
+
+    # Deleting a rule row clears the merchant but keeps the rule; hidden rows are untouched.
+    shown = filter_merchant_table(table, "acme")
+    new_m, new_r, _ = apply_merchant_edits(merchants, rules, shown, [])
+    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS"}, {"name": "AMAZON", "pattern": "AMZN"}] and {r["id"]: r["merchant"] for r in new_r} == {"w": "MOM'S WIFI", "p": "", "h": ""}
+
+
+def test_new_names_use_existing_spelling_and_clashes_are_listed():
+    import pandas as pd
+
+    from tracker.merchants import apply_merchant_edits, canonical_name, merchant_clashes
+    from tracker.rules import clean_rule
+
+    assert canonical_name("amazon ", ["AMAZON"]) == "AMAZON"
+    new_m, _, _ = apply_merchant_edits([{"name": "Amazon", "pattern": "AMZN"}], [], [],
+                                       [{"key": "", "name": "AMAZON", "pattern": "Amazon.com"}])
+    assert new_m == [{"name": "AMAZON", "pattern": "AMZN | Amazon.com"}]
+
+    rows = pd.DataFrame({"description": ["VERIZON 19.99", "VERIZON 80"], "source": "Bank Account",
+                         "transaction_date": "2026-01-05", "amount": ["-19.99", "-80"], "classification": ""})
+    rules = [clean_rule({"id": "w", "name": "Mom's wifi", "pattern": "Verizon", "min_amount": 19.99,
+                         "max_amount": 19.99, "category": "Utilities", "merchant": "Mom's Wifi"})]
+    clashes = merchant_clashes(rows, rules, [{"name": "Verizon", "pattern": "VERIZON"}])
+    assert clashes.to_dict("records") == [
+        {"Rule": "Mom's wifi", "Rule sets": "MOM'S WIFI", "Merchants tab says": "VERIZON", "Rows": 1}
+    ]

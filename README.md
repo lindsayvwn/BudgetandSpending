@@ -178,7 +178,34 @@ row came from.)
   points to it. Several patterns go in one cell, separated by `|`, like
   `AMAZON|AMZN` = Amazon, or `VENMO - PAYMENT` = Venmo.
 
-A spending rule with a Merchant set wins over the Merchants tab.
+* **Your merchants** shows every merchant name, A to Z, with a filter box:
+  the ones saved on this tab and the ones spending rules set with *Set
+  Merchant to* (the **Set by** column says which). Renaming a rule's merchant
+  here changes the rule; deleting that row clears the rule's merchant but
+  keeps the rule. A rule's text only changes on the Spending Rules tab.
+* Merchant names are saved in capitals, so `Exxon` becomes `EXXON` and one
+  business is always spelled one way. A name that looks like a misspelling of
+  another (`EXON` next to `EXXON`) gets a warning and a **Merge** button,
+  which moves its patterns and rules over to the right name.
+
+A spending rule with a Merchant set wins over the Merchants tab. When they
+name different merchants for the same transactions, both tabs show a warning.
+
+### When two rules match the same transaction
+
+Only one rule is used per transaction. Rules with an amount limit are tried
+first, then rules on the Description, then rules on Classification alone.
+Within each group, the rule higher in the table wins. On the Merchants tab
+the entry listed first wins.
+
+So that this never happens silently:
+
+* **Add a rule** warns you when the new rule would catch transactions that
+  another rule already catches, and says which one would win.
+* **Rules that overlap**, under the rules table, lists every pair of rules
+  that catch the same transactions, how many, an example, and whether they
+  set the same thing. There's a warning when they don't.
+* The Merchants tab lists merchant entries that overlap in the same way.
 
 ## Master sheet tabs and filters
 
