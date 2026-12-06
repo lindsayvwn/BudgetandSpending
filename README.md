@@ -57,7 +57,7 @@ rather than editing the CSV in Excel.
 | Classification | Blank | Classification |
 
 The standard categories (Gas, Paycheck, Subscription, Utilities) live in
-`tracker/categories.py`. On the Rules & merchants page, **Your categories** lists
+`tracker/categories.py`. In the sidebar, **Your categories** lists
 every category in the pick lists once: the standard ones, the ones your
 statements bring in (like Shopping or Travel from a Chase file), the ones
 picked on transactions and the ones you added. **Rename** changes a category
@@ -205,7 +205,7 @@ didn't.
   both to 19.99 to match exactly $19.99. Rules with an amount are checked
   before rules without one, so "Verizon, 19.99 means Mom's Wifi" wins over
   "Verizon means Phone".
-* **Your categories**: add your own Category choices on the page. They are saved
+* **Your categories**: add your own Category choices in the sidebar. They are saved
   in `data/rules.json`, so they stay off GitHub, and they show up on the master
   sheet too.
 * **Company** limits a rule to one company, or `Any`.
