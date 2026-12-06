@@ -95,7 +95,7 @@ def test_merchant_table_lists_both_sources_a_to_z_and_edits_reach_rules():
         {"key": "", "name": "Venmo", "pattern": "VENMO - PAYMENT"},
     ]
     new_m, new_r, ignored = apply_merchant_edits(merchants, rules, table, edited)
-    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS | VERIZON"}, {"name": "VENMO", "pattern": "VENMO - PAYMENT"}]
+    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS | VERIZON", "category": ""}, {"name": "VENMO", "pattern": "VENMO - PAYMENT", "category": ""}]
     by_id = {r["id"]: r for r in new_r}
     assert by_id["p"]["merchant"] == "ACME CORP" and by_id["w"]["pattern"] == "Verizon"
     assert ignored == ["Mom's wifi"]
@@ -103,7 +103,7 @@ def test_merchant_table_lists_both_sources_a_to_z_and_edits_reach_rules():
     # Deleting a rule row clears the merchant but keeps the rule; hidden rows are untouched.
     shown = filter_merchant_table(table, "acme")
     new_m, new_r, _ = apply_merchant_edits(merchants, rules, shown, [])
-    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS"}, {"name": "AMAZON", "pattern": "AMZN"}] and {r["id"]: r["merchant"] for r in new_r} == {"w": "MOM'S WIFI", "p": "", "h": ""}
+    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS", "category": ""}, {"name": "AMAZON", "pattern": "AMZN", "category": ""}] and {r["id"]: r["merchant"] for r in new_r} == {"w": "MOM'S WIFI", "p": "", "h": ""}
 
 
 def test_new_names_use_existing_spelling_and_clashes_are_listed():
@@ -115,7 +115,7 @@ def test_new_names_use_existing_spelling_and_clashes_are_listed():
     assert canonical_name("amazon ", ["AMAZON"]) == "AMAZON"
     new_m, _, _ = apply_merchant_edits([{"name": "Amazon", "pattern": "AMZN"}], [], [],
                                        [{"key": "", "name": "AMAZON", "pattern": "Amazon.com"}])
-    assert new_m == [{"name": "AMAZON", "pattern": "AMZN | Amazon.com"}]
+    assert new_m == [{"name": "AMAZON", "pattern": "AMZN | Amazon.com", "category": ""}]
 
     rows = pd.DataFrame({"description": ["VERIZON 19.99", "VERIZON 80"], "source": "Bank Account",
                          "transaction_date": "2026-01-05", "amount": ["-19.99", "-80"], "classification": ""})
@@ -143,3 +143,25 @@ def test_extra_spaces_in_descriptions_do_not_stop_a_match():
 
     rows = pd.DataFrame({"description": ["LYFT   *AIRPORT 11-10"], "source": "Chase", "transaction_date": "2026-01-01"})
     assert list(merchant_names(rows, [{"name": "Lyft", "pattern": "LYFT *AIRPORT"}])) == ["LYFT"]
+
+
+def test_merchant_default_category_fills_in_but_rules_and_hand_edits_win(tmp_path):
+    from tracker.master import save_edits
+
+    raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
+    body = "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+    body += "1,1/5/2026,,EXXONMOBIL 4471,40,,Posted,1,\n1,1/9/2026,,EXXONMOBIL 9921,35,,Posted,1,\n"
+    body += "1,1/7/2026,,LYFT *RIDE,20,,Posted,1,\n"
+    add_to_master(read_bank_csv(io.StringIO(body)), raw_p, master_p)
+    save_rules([{"pattern": "LYFT", "category": "Travel"}], rules_p)
+    save_merchants(rules_p, add_mapping(add_mapping([], "Exxon", "EXXONMOBIL", "Gas"), "Lyft", "LYFT", "Rides"))
+    rebuild_master(raw_p, master_p, rules_p)
+    master = pd.read_csv(master_p, keep_default_na=False).set_index("Description")
+    assert master.loc["EXXONMOBIL 4471", "Category"] == "Gas"
+    assert master.loc["LYFT *RIDE", "Category"] == "Travel"  # the rule wins
+    # A hand-picked Category stays.
+    m = build_master(load_raw(raw_p, master_p), load_rules(rules_p), merchants=load_merchants(rules_p))
+    m.loc[m["Description"] == "EXXONMOBIL 9921", "Category"] = "Car"
+    save_edits(m, raw_p, master_p, rules_p)
+    master = pd.read_csv(master_p, keep_default_na=False).set_index("Description")
+    assert master.loc["EXXONMOBIL 9921", "Category"] == "Car" and master.loc["EXXONMOBIL 4471", "Category"] == "Gas"

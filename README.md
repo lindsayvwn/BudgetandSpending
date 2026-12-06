@@ -188,6 +188,12 @@ row came from.)
   another (`EXON` next to `EXXON`) gets a warning and a **Merge** button,
   which moves its patterns and rules over to the right name.
 
+* **Default Category** (optional, in both tables) fills the Category of every
+  transaction with that merchant, like `EXXON` → Gas. The order is: a Category
+  you picked by hand, then a spending rule's, then the merchant's default, then
+  the statement's own. So you can still change any transaction on the master
+  sheet.
+
 A spending rule with a Merchant set wins over the Merchants tab. When they
 name different merchants for the same transactions, both tabs show a warning.
 
@@ -212,7 +218,9 @@ So that this never happens silently:
 The master sheet in the app works like a filtered table in Excel: type in the
 box under any column heading to filter (for example `verizon` under
 Description, or `19.99` under Outgoing), or open the menu in the heading for
-more options like "greater than" or "between dates". Click a heading to sort.
+more options like "greater than". The Date filter matches text: `2025` shows
+every 2025 transaction, `2025-03` March 2025, and `3/14/2025` one day. Click a
+heading to sort.
 Row counts and Outgoing/Incoming totals under each table follow the filters.
 
 * **Expenditure**: every row not in the tabs below.

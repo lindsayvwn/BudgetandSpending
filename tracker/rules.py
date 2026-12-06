@@ -169,7 +169,11 @@ def load_rejected(path: Path) -> list[str]:
 
 def load_merchants(path: Path) -> list[dict]:
     """Merchant name mappings (see merchants.py)."""
-    return [m for m in _read_file(path).get("merchants", []) if isinstance(m, dict)]
+    return [
+        {"name": str(m.get("name") or ""), "pattern": str(m.get("pattern") or ""), "category": str(m.get("category") or "")}
+        for m in _read_file(path).get("merchants", [])
+        if isinstance(m, dict)
+    ]
 
 
 def load_not_merchants(path: Path) -> list[str]:
@@ -183,7 +187,11 @@ def save_merchants(path: Path, merchants: list[dict] | None = None, not_merchant
     data.setdefault("version", 2)
     if merchants is not None:
         data["merchants"] = [
-            {"name": str(m.get("name", "")).strip().upper(), "pattern": str(m.get("pattern", "")).strip()}
+            {
+                "name": str(m.get("name", "")).strip().upper(),
+                "pattern": str(m.get("pattern", "")).strip(),
+                **({"category": str(m["category"]).strip()} if str(m.get("category") or "").strip() else {}),
+            }
             for m in merchants
             if str(m.get("name", "")).strip() and str(m.get("pattern", "")).strip()
         ]
