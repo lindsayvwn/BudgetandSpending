@@ -9,7 +9,8 @@ the card, again when the bill is paid): rows on the Credit Card Payments tab,
 plus any row whose Category is a card payment (Payment, Credit Card Payment)
 or whose Description reads like one (e.g. "CHASE CREDIT CRD AUTOPAY").
 
-Rent (Category Rent) can be left out with `exclude_rent`, and Carnegie
+Rent (Category Rent) counts at your share (`rent_share`, half by default,
+since it's split), or can be left out entirely with `exclude_rent`. Carnegie
 Mellon purchases (school, reimbursed later) with `exclude_school`.
 
 Some money going out isn't spending at all, like moving money into an
@@ -118,6 +119,33 @@ def save_not_spending(path: Path, items: list[str]) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+DEFAULT_RENT_SHARE = 0.5  # rent is split with someone
+
+
+def load_rent_share(path: Path) -> float:
+    """Your share of rent, 0 to 1. Half until you change it."""
+    path = Path(path)
+    try:
+        value = float(json.loads(path.read_text(encoding="utf-8")).get("rent_share", DEFAULT_RENT_SHARE))
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_RENT_SHARE
+    return min(max(value, 0.0), 1.0)
+
+
+def save_rent_share(path: Path, share: float) -> None:
+    path = Path(path)
+    data = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}
+    data.setdefault("not_spending", list(DEFAULT_NOT_SPENDING))
+    data["rent_share"] = round(min(max(float(share), 0.0), 1.0), 4)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
 def load_ignored(path: Path) -> list[str]:
     """Ids of single transactions you chose to ignore."""
     path = Path(path)
@@ -174,8 +202,11 @@ def not_spending_rows(master: pd.DataFrame, items) -> pd.DataFrame:
 
 
 def spending_rows(master: pd.DataFrame, exclude_rent: bool = False, not_spending=(),
-                  exclude_school: bool = False, ignored=()) -> pd.DataFrame:
-    """Expenditure rows with money going out, as a positive `spent` column."""
+                  exclude_school: bool = False, ignored=(), rent_share: float = 1.0) -> pd.DataFrame:
+    """Expenditure rows with money going out, as a positive `spent` column.
+
+    Rent rows count at `rent_share` (0.5 = your half when you split rent).
+    """
     keep = (sheet_of(master) == EXPENDITURE) & ~is_card_payment(master)
     if ignored:
         keep &= ~master.index.isin(set(ignored))
@@ -188,6 +219,9 @@ def spending_rows(master: pd.DataFrame, exclude_rent: bool = False, not_spending
     rows = master[keep].copy()
     rows["spent"] = _money(rows["Outgoing"])
     rows = rows[rows["spent"] > 0]
+    if rent_share != 1.0 and len(rows):
+        rent = is_rent(rows)
+        rows.loc[rent, "spent"] = (rows.loc[rent, "spent"] * rent_share).round(2)
     category = rows["Category"].fillna("").astype(str).str.strip()
     rows["category"] = category.where(category != "", UNCATEGORIZED)
     merchant = rows["Merchant"].fillna("").astype(str).str.strip()

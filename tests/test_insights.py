@@ -166,3 +166,17 @@ def test_ignore_single_transactions(tmp_path):
     assert ignored_rows(m, ignored)["spent"].sum() == 180
     save_ignored(path, [])
     assert spending_rows(m, ignored=load_ignored(path))["spent"].sum() == full
+
+
+def test_rent_counts_at_your_share(tmp_path):
+    from tracker.insights import load_rent_share, save_rent_share, settings_path
+
+    path = settings_path(tmp_path)
+    assert load_rent_share(path) == 0.5  # split by default
+    full = spending_rows(M)["spent"].sum()
+    half = spending_rows(M, rent_share=load_rent_share(path))
+    assert full - half["spent"].sum() == 750
+    assert half.loc[half["Description"] == "Landlord LLC", "spent"].item() == 750
+    assert "Landlord LLC" not in set(spending_rows(M, exclude_rent=True, rent_share=0.5)["Description"])
+    save_rent_share(path, 1)
+    assert load_rent_share(path) == 1.0
