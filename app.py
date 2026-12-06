@@ -10,7 +10,7 @@ import streamlit as st
 from tracker.categories import PRESET_CATEGORIES
 from tracker.importers import IMPORTERS
 from tracker.master import DEFAULT_MASTER_PATH, add_to_master, build_master, load_raw, save_edits
-from tracker.spending import match_credits_to_sales, spending_by_year
+from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
 
 BAR_COLOR = "#257de0"
 
@@ -40,25 +40,39 @@ if raw.empty:
     st.info("Upload a statement CSV in the sidebar to get started.")
     st.stop()
 
-# --- Spending by year ------------------------------------------------------
-st.subheader("Spending by calendar year")
-yearly = spending_by_year(raw)
-yearly["label"] = yearly["spent"].map(lambda v: f"${v:,.2f}")
-yearly["year"] = yearly["year"].astype(str)
+# --- Spending over time ----------------------------------------------------
+chart_slot = st.container()
+period = st.radio("Group by", ["Year", "Month"], horizontal=True, label_visibility="collapsed")
 
-base = alt.Chart(yearly).encode(
-    x=alt.X("year:N", title=None, axis=alt.Axis(labelAngle=0)),
+if period == "Year":
+    totals = spending_by_year(raw)
+    totals["period"] = totals["year"].astype(str)
+    title = "Spending by calendar year"
+else:
+    totals = spending_by_month(raw)
+    totals["period"] = totals["date_character"]
+    title = "Spending by month"
+totals["label"] = totals["spent"].map(lambda v: f"${v:,.2f}")
+
+base = alt.Chart(totals).encode(
+    x=alt.X("period:N", title=None, sort=None, axis=alt.Axis(labelAngle=0 if period == "Year" else -45)),
     y=alt.Y("spent:Q", title="Spent ($)", axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.4)),
 )
-bars = base.mark_bar(color=BAR_COLOR, cornerRadiusTopLeft=4, cornerRadiusTopRight=4, size=48).encode(
-    tooltip=[alt.Tooltip("year:N", title="Year"), alt.Tooltip("label:N", title="Spent")]
+bar_width = {"size": 48} if period == "Year" else {}
+bars = base.mark_bar(color=BAR_COLOR, cornerRadiusTopLeft=4, cornerRadiusTopRight=4, **bar_width).encode(
+    tooltip=[alt.Tooltip("period:N", title=period), alt.Tooltip("label:N", title="Spent")]
 )
-labels = base.mark_text(dy=-8, color="gray").encode(text="label:N")
-st.altair_chart((bars + labels).properties(height=360), width="stretch")
+chart = bars
+if len(totals) <= 12:  # value labels only while they fit; hover shows them otherwise
+    chart = bars + base.mark_text(dy=-8, color="gray").encode(text="label:N")
+
+with chart_slot:
+    st.subheader(title)
+    st.altair_chart(chart.properties(height=360), width="stretch")
 
 with st.expander("Table view"):
     st.dataframe(
-        yearly[["year", "spent"]].rename(columns={"year": "Year", "spent": "Spent ($)"}),
+        totals[["period", "spent"]].rename(columns={"period": period, "spent": "Spent ($)"}),
         hide_index=True,
     )
 
@@ -72,6 +86,7 @@ edited = st.data_editor(
     hide_index=True,
     width="stretch",
     height=420,
+    column_order=[c for c in master.columns if c != "Date Character"],
     disabled=["Date", "Date Character", "Company", "Spent", "Remuneration", "Merchant"],
     column_config={
         "Date": st.column_config.DateColumn(format="M/D/YYYY"),

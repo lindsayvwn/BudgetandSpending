@@ -75,3 +75,14 @@ def test_master_skips_duplicates_but_keeps_identical_purchases(tmp_path):
     assert add_to_master(rows, raw, master) == (0, 2)
     assert len(load_raw(raw, master)) == 2
     assert spending_by_year(load_raw(raw, master))["spent"].tolist() == [8.38]
+
+
+def test_spending_split_by_month():
+    from tracker.spending import spending_by_month
+
+    monthly = spending_by_month(read_amazon_csv(SAMPLE))
+    assert monthly["date_character"].tolist() == [
+        "2025 November", "2025 December", "2026 September", "2026 October", "2026 November",
+    ]
+    # October: 10.61 + 39.90 + 8.47 + 50.45 + 4.19; the 44.94 sale is cancelled.
+    assert monthly["spent"].tolist() == [22.10, 155.50, 73.11, 113.62, 15.63]

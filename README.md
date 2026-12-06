@@ -42,7 +42,7 @@ rather than editing the CSV in Excel.
 | Column | Filled from |
 |---|---|
 | Date | Transaction Date |
-| Date Character | Year and month of the Date, like `2024 January` |
+| Date Character | Year and month of the Date, like `2024 January` (saved in the file, hidden in the app) |
 | Company | The company picked when uploading |
 | Spent | Amount |
 | Remuneration | Blank for now |
