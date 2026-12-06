@@ -1,4 +1,4 @@
-"""The Spending Rules tab of the app."""
+"""The Rules & merchants page of the app: one table for spending rules and merchants."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .categories import PRESET_CATEGORIES, category_users, visible_categories
 from .detect import describe, update_rules_from_data
 from .master import build_master, master_rows, rebuild_master
 from .checks import rule_overlaps
-from .merchants import canonical_name, known_names, merchant_clashes
+from .merchant_inbox import show_lookalikes, show_merchants_by_category, show_needs_merchant, show_not_merchants
 from .rules import (
     MATCH_TYPES,
     STATUSES,
@@ -21,12 +21,13 @@ from .rules import (
     join_patterns,
     load_categories,
     load_hidden_categories,
-    load_merchants,
+    load_not_merchants,
     match_rules,
     load_rejected,
     load_rules,
     new_id,
     save_hidden_categories,
+    save_not_merchants,
     save_rules,
 )
 
@@ -37,9 +38,12 @@ def _as_date(value):
     return None if not value else date.fromisoformat(value)
 
 
-BASIC_COLUMNS = ["Name", "Match", "Pattern", "Classification", "Min amount", "Max amount", "Company", "Category", "Merchant",
-                 "Matches", "Notes"]
-DETAIL_COLUMNS = ["Confirmed", "Status", "Start", "End", "Current price", "Every", "Auto-track"]
+BASIC_COLUMNS = ["Merchant", "Pattern", "Category", "Matches"]
+# Shown with More options: every condition and the subscription details.
+MORE_COLUMNS = ["Merchant", "Category", "Name", "Match", "Pattern", "Classification", "Company", "Min amount",
+                "Max amount", "Matches", "Confirmed", "Status", "Start", "End", "Current price", "Every", "Auto-track",
+                "Notes"]
+SORTS = ["Merchant A–Z", "Priority"]
 TABLE_COLUMNS = ["id", "Confirmed", "Name", "Match", "Pattern", "Classification", "Company", "Min amount", "Max amount",
                  "Category", "Merchant", "Status", "Start", "End", "Current price", "Every", "Matches", "Auto-track", "Notes"]
 
@@ -75,6 +79,13 @@ def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
     for col in ("Min amount", "Max amount"):
         table[col] = pd.to_numeric(table[col], errors="coerce")
     return table
+
+
+def sort_rules(rules: list[dict], how: str) -> list[dict]:
+    """Rules in priority order (as stored), or by merchant name A to Z with merchant-less rules last."""
+    if how != "Merchant A–Z":
+        return list(rules)
+    return sorted(rules, key=lambda r: (not r["merchant"], r["merchant"].casefold(), (r["name"] or r["pattern"]).casefold()))
 
 
 def filter_rules(rules: list[dict], text: str = "", categories=(), statuses=()) -> list[dict]:
@@ -128,28 +139,32 @@ def _rules_from_table(edited: pd.DataFrame, old: list[dict]) -> list[dict]:
         pattern = "" if _blank(row.get("Pattern")) else str(row["Pattern"]).strip()
         name = "" if _blank(row.get("Name")) else str(row["Name"]).strip()
         classification = "" if _blank(row.get("Classification")) else str(row["Classification"]).strip()
-        if not pattern and not name and not classification:
+        merchant = "" if _blank(row.get("Merchant")) else str(row["Merchant"]).strip()
+        if not pattern and not name and not classification and not merchant:
             continue  # an empty new row
         rid = "" if _blank(row.get("id")) else str(row["id"])
         previous = by_id.get(rid, {})
+        # A name the app made up (the old merchant or text) follows the merchant and text.
+        if previous and name in (previous.get("merchant"), previous.get("pattern")):
+            name = ""
         company = "" if _blank(row.get("Company")) else str(row["Company"])
         rule = clean_rule(
             {
                 **previous,
                 "id": rid or new_id(),
                 "name": name,
-                "match": row.get("Match"),
+                "match": "contains" if _blank(row.get("Match")) else row.get("Match"),
                 "pattern": pattern,
                 "company": "" if company == ANY_COMPANY else company,
                 "classification": classification,
                 "min_amount": None if _blank(row.get("Min amount")) else row["Min amount"],
                 "max_amount": None if _blank(row.get("Max amount")) else row["Max amount"],
-                "category": row.get("Category"),
-                "merchant": "" if _blank(row.get("Merchant")) else row["Merchant"],
-                "status": row.get("Status"),
+                "category": "" if _blank(row.get("Category")) else row["Category"],
+                "merchant": merchant,
+                "status": "Active" if _blank(row.get("Status")) else row.get("Status"),
                 "start": None if _blank(row.get("Start")) else row["Start"],
                 "end": None if _blank(row.get("End")) else row["End"],
-                "notes": row.get("Notes"),
+                "notes": "" if _blank(row.get("Notes")) else row.get("Notes"),
                 "confirmed": True if _blank(row.get("Confirmed")) else bool(row["Confirmed"]),
                 "track": False if _blank(row.get("Auto-track")) else bool(row["Auto-track"]),
             }
@@ -174,10 +189,11 @@ def _save_and_reload(
     categories: list[str] | None = None,
     undoable: bool = True,
     hidden: list[str] | None = None,
+    not_merchants: list[str] | None = None,
 ) -> None:
     """Save, re-apply the rules to the master file and redraw. The step before can be undone once.
 
-    `hidden` replaces the list of removed standard categories.
+    `hidden` replaces the list of removed standard categories, `not_merchants` the not-a-merchant list.
     """
     if undoable:
         st.session_state["rules_undo"] = {
@@ -186,15 +202,15 @@ def _save_and_reload(
             "rejected": load_rejected(rules_path),
             "categories": load_categories(rules_path),
             "hidden": load_hidden_categories(rules_path),
+            "not_merchants": load_not_merchants(rules_path),
         }
     else:
         st.session_state.pop("rules_undo", None)
-    # Use the Merchants tab's spelling, so "amazon" in a rule and "Amazon" there are one merchant.
-    names = known_names(load_merchants(rules_path), [])
-    rules = [{**r, "merchant": canonical_name(r.get("merchant"), names)} if r.get("merchant") else r for r in rules]
     save_rules(rules, rules_path, rejected, categories)
     if hidden is not None:
         save_hidden_categories(rules_path, hidden)
+    if not_merchants is not None:
+        save_not_merchants(rules_path, not_merchants)
     rebuild_master(rules_path=rules_path)
     _bump("rules_editor_version")
     st.session_state["rules_message"] = message
@@ -211,73 +227,72 @@ def _show_message_and_undo(rules_path: Path) -> None:
     cols[0].success(message)
     if undo and cols[1].button("Undo", help="Put things back the way they were before this change"):
         _save_and_reload(undo["rules"], rules_path, f"Undid: {undo['what']}", undo["rejected"],
-                         undo["categories"], undoable=False, hidden=undo.get("hidden"))
+                         undo["categories"], undoable=False, hidden=undo.get("hidden"),
+                         not_merchants=undo.get("not_merchants"))
 
 
 HOW_IT_WORKS = """
+**What a row does**
+
+- Each row in *Your rules & merchants* says: when the Description contains this text, set the
+  **Merchant** and/or the **Category**. Upper and lower case don't matter. Put several texts,
+  separated by `|`, to match any of them: `verizon | vzwrlss`.
+- A row can set just a Merchant, just a Category, or both. Merchant and Category are worked out
+  separately: a transaction's Merchant comes from the first row that matches it and sets a
+  Merchant, and its Category from the first row that matches it and sets a Category.
+- Which row is first: rows with an amount limit, then rows on the Description, then rows on
+  Classification alone. Within each group, the higher row in Priority order wins. *Rows that
+  overlap* lists every case where that decides something, so nothing is chosen silently.
+- A Category you pick by hand on the master sheet always beats a row here.
+- Merchant names are kept in capitals, so Exxon is saved as EXXON. A name that looks like a
+  misspelling of another (EXON next to EXXON) gets a warning and a **Merge** button.
+
+**Needs a merchant**
+
+- Lists descriptions without a merchant, grouped by how they start, most common first. Check the
+  suggested name, pick **Save merchant** (or **Not a merchant** for checks and transfers), then
+  click **Save choices**. **Fill in all suggestions** picks an Action for every row at once.
+- You can shorten *Description contains* first, like `AMAZON` instead of `AMAZON MKTPL`, so one
+  row covers more transactions. Saving a merchant that already has a plain row adds the text to
+  that row instead of making a second one.
+
+**More options**
+
+- Turn on *More options* for the rule name, *When Description…* (contains, starts with or exact),
+  *…and Classification has* (like `UTILITIES`, which works on its own too), *Only from* a company,
+  *Amount from* and *Amount to* (set both to 19.99 for exactly $19.99), and the subscription
+  details: Status, Start, End, prices and Auto-track.
+- *Add a rule with conditions* builds one of these step by step and shows what it would match.
+
 **How subscriptions are found**
 
-- The app looks at money going out. The start of each Description, up to the first word with a
-  number in it, is the merchant: "HULU 877-8244858 CA" is HULU.
-- Charges from the same merchant and company count as a subscription when there are 3 or more
-  about a month, 2 months or 3 months apart, or 2 or more about a year apart.
-- A bill that comes about once a month but changes in amount (like gas or electric going up in
-  winter) is suggested as **Utilities**, as long as the biggest bill is no more than 5 times the
-  smallest. Credit card payments are never suggested.
-- If one description has charges of very different sizes (like $116 monthly and $19.54 every
-  2 months), they're split by amount and each can become its own subscription.
-- Each charge can be up to 25% more or less than the one before, so a price increase stays the
-  same subscription and is added to its price history.
+- The app looks at money going out. Charges from the same merchant and company count as a
+  subscription when there are 3 or more about a month, 2 months or 3 months apart, or 2 or more
+  about a year apart. Each charge can be up to 25% more or less than the one before, so a price
+  increase stays the same subscription and is added to its price history.
+- A bill that comes about once a month but changes a lot in amount (like gas or electric) is
+  suggested as **Utilities**. Credit card payments are never suggested.
 - It's marked Retired when the next charge is more than 45 days late (400 for yearly).
-- Found ones get Category Subscription straight away and wait above for you to Confirm or Reject.
-  Made a mistake? Click Undo next to the green message, untick Confirmed in the table, or
-  Restore it from Rejected suggestions.
-
-**How to add a rule**
-
-1. Need a new Category? Add it under *Your categories* first. It's saved with your rules on
-   your computer, not on GitHub.
-2. Fill in *Add a rule*: what the Description looks like, and what to set. For example, when the
-   Description contains `DEPOSIT - ACH ACME`, set Category to **Paycheck** and Merchant to
-   **ACME Corp**. Paycheck rows go to the Income tab.
-3. Check the preview of matching transactions, then click **Add rule**.
-
-**How to read and change the rules table**
-
-- *When Description…* and *…this text* say which transactions a rule covers. Put several texts,
-  separated by `|`, to match any of them: `verizon | vzwrlss`. Picking several descriptions in
-  *Add a rule* fills this in for you.
-- *…and Classification has* checks the bank's Classification, like `UTILITIES`. It works on its
-  own too: Classification UTILITIES → Utilities. Rows from files without a Classification aren't
-  affected, so keep Description rules (or let the app find the bills) for those.
-- *Amount from* and *Amount to* limit it to amounts between them. Set both to 19.99 for exactly $19.99.
-  Rules with an amount are checked first, so "verizon, exactly 19.99 → Mom's Wifi" wins over
-  "verizon → Phone". Rules on Classification alone are checked last. Otherwise the higher rule in the
-  table wins.
-- *Set Category to* and *Set Merchant to* are what the rule does.
-- Tick *Show subscription details* for Status, Start, End, prices and Auto-track.
-- Edit any cell; it saves by itself as soon as you leave the cell. To delete a rule, tick the box
-  at the left of its row and press Delete. A Category you pick by hand on the master sheet always beats a rule.
+- Found ones get Category Subscription straight away and wait at the top for you to Confirm or
+  Reject. Rejected ones can be restored from *Rejected suggestions*.
 """
 
 
 def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, custom: list[str]) -> None:
     """Every category in the pick lists, in one place, each removable unless a rule or merchant uses it."""
     hidden = load_hidden_categories(rules_path)
-    merchants = load_merchants(rules_path)
     statement = raw["category"].fillna("").astype(str) if not raw.empty else pd.Series(dtype=str)
     picked = raw["category_override"].fillna("").astype(str) if not raw.empty else pd.Series(dtype=str)
     statement_counts = statement[statement != ""].str.strip().str.casefold().value_counts().to_dict()
     standard = {c.casefold() for c in PRESET_CATEGORIES}
     yours = {c.casefold() for c in custom}
-    names = visible_categories(hidden, custom, [r["category"] for r in rules], [m["category"] for m in merchants],
-                               statement, picked)
+    names = visible_categories(hidden, custom, [r["category"] for r in rules], statement, picked)
     with st.expander(f"Your categories ({len(names)})"):
         st.caption(
-            "Every category in the Category lists on this tab, the Merchants tab and the master sheet: the "
+            "Every category in the Category lists on this page and the master sheet: the "
             "standard ones, the ones from your statements (like Shopping from a Chase file) and the ones you added. "
-            "Remove takes it out of those lists. A category can't be removed while a rule or a merchant's Default "
-            "Category uses it. Saved in your rules file, never on GitHub."
+            "Remove takes it out of those lists. A category can't be removed while a rule (or merchant) sets it. "
+            "Saved in your rules file, never on GitHub."
         )
         with st.form("add_category", clear_on_submit=True, border=False):
             cols = st.columns([4, 1])
@@ -300,7 +315,7 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
             cols = st.columns([3, 1, 2])
             cols[0].write(name)
             cols[1].caption(kind)
-            users = category_users(name, rules, merchants)
+            users = category_users(name, rules)
             if users:
                 shown = ", ".join(users[:3]) + (f" and {len(users) - 3} more" if len(users) > 3 else "")
                 cols[2].caption(f"Used by {shown}")
@@ -335,28 +350,33 @@ def _show_rejected(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejec
                 _save_and_reload(restored, rules_path, f"Restored {merchant}.{note}", remaining)
 
 
+def _counts(master: pd.DataFrame | None) -> dict[str, int]:
+    """Transactions each rule sets the Category or the Merchant of."""
+    if master is None:
+        return {}
+    ids = pd.concat([master["Rule"], master["Merchant rule"].where(master["Merchant rule"] != master["Rule"], "")])
+    return ids[ids != ""].value_counts().to_dict()
+
+
 def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> None:
-    st.subheader("Spending rules")
+    st.subheader("Rules & merchants")
     st.caption(
-        "A rule says: when a transaction looks like this, set its Category (and Merchant) to that. "
-        "For example, Description contains DEPOSIT - ACH ACME means Category Paycheck, Merchant ACME Corp. "
-        "Open *How it works* below for the details."
+        "One list for everything the app fills in by itself. Each row says: when the Description contains this "
+        "text, set the Merchant and/or the Category. For example, Description contains VZWRLSS → Merchant "
+        "VERIZON, Category Phone. Open *How it works* below for the details."
     )
     _show_message_and_undo(rules_path)
 
     rejected = load_rejected(rules_path)
     custom = load_categories(rules_path)
+    not_merchants = load_not_merchants(rules_path)
     _show_review(rules, rules_path, rejected)
-    _show_rejected(raw, rules, rules_path, rejected)
 
-    with st.expander("How it works", expanded=False):
-        st.markdown(HOW_IT_WORKS)
+    def save(new_rules: list[dict], message: str, not_merchants: list[str] | None = None) -> None:
+        _save_and_reload(new_rules, rules_path, message, not_merchants=not_merchants)
 
-    _show_categories(raw, rules, rules_path, custom)
-
-    master = build_master(raw, rules, with_rule=True, merchants=load_merchants(rules_path)) if not raw.empty else None
-    counts = master["Rule"][master["Rule"] != ""].value_counts().to_dict() if master is not None else {}
-
+    master = build_master(raw, rules, with_rule=True) if not raw.empty else None
+    counts = _counts(master)
     companies = sorted(set(raw["source"].dropna()) - {""}) if not raw.empty else []
     categories = visible_categories(
         load_hidden_categories(rules_path),
@@ -365,24 +385,35 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         master["Category"].dropna() if master is not None else [],
     )
 
-    _show_rule_builder(master, rules, rules_path, categories, companies, raw)
+    if master is not None:
+        show_needs_merchant(master, rules, not_merchants, categories, save)
 
-    st.markdown("##### Your rules")
-    details = st.toggle("Show subscription details", help="Status, Start, End, prices, how often and Auto-track")
-    f1, f2, f3 = st.columns([2, 2, 2])
-    search = f1.text_input("Filter rules", placeholder="Search name, text, merchant, notes", key="rules_filter_text")
+    with st.expander("Add a rule with conditions (amount, company, Classification)"):
+        _show_rule_builder(master, rules, rules_path, categories, companies, raw)
+
+    st.markdown(f"##### Your rules & merchants ({len(rules)})")
+    if master is not None:
+        show_lookalikes(master, rules, save)
+    f1, f2, f3, f4 = st.columns([3, 2, 2, 2])
+    search = f1.text_input("Filter", placeholder="Search merchant, text, name, notes", key="rules_filter_text")
     pick_cats = f2.multiselect(
         "Category", sorted({r["category"] for r in rules if r["category"]}), key="rules_filter_cats",
         placeholder="All categories",
     )
-    pick_status = f3.multiselect(
-        "Status", [s for s in STATUSES if any(r["status"] == s for r in rules)], key="rules_filter_status",
-        placeholder="All statuses",
-    )
-    shown = filter_rules(rules, search, pick_cats, pick_status)
-    filtering = len(shown) != len(rules)
-    if filtering:
-        st.caption(f"Showing {len(shown)} of {len(rules)} rules. Clear the filters to see them all.")
+    sort = f3.selectbox("Sort", SORTS, key="rules_sort",
+                        help="Priority is the order rules are tried in: when two rules match the same "
+                        "transaction, the higher one wins. Sorting A–Z only changes what you see.")
+    more = f4.toggle("More options", key="rules_more",
+                     help="Rule name, match type, Classification, company, amounts, dates, status and prices")
+    pick_status = []
+    if more:
+        pick_status = st.multiselect(
+            "Status", [s for s in STATUSES if any(r["status"] == s for r in rules)], key="rules_filter_status",
+            placeholder="All statuses",
+        )
+    shown = sort_rules(filter_rules(rules, search, pick_cats, pick_status), sort)
+    if len(shown) != len(rules):
+        st.caption(f"Showing {len(shown)} of {len(rules)}. Clear the filters to see them all.")
     table = _rules_table(shown, counts)
     version = st.session_state.get("rules_editor_version", 0)
     edited = st.data_editor(
@@ -390,18 +421,20 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         hide_index=True,
         width="stretch",
         num_rows="dynamic",
-        # Subscription details go right after the rule's name, so they're in view when switched on.
-        column_order=BASIC_COLUMNS[:1] + (DETAIL_COLUMNS if details else []) + BASIC_COLUMNS[1:],
+        column_order=MORE_COLUMNS if more else BASIC_COLUMNS,
         disabled=["Current price", "Matches", "Every"],
         column_config={
+            "Merchant": st.column_config.TextColumn(
+                "Merchant", help="The business, like VERIZON. Kept in capitals. Leave blank for a Category-only rule."
+            ),
             "Name": st.column_config.TextColumn("Rule name", help="A label for the rule, like Hulu"),
             "Match": st.column_config.SelectboxColumn(
                 "When Description…", options=MATCH_TYPES, default="contains", required=True
             ),
             "Pattern": st.column_config.TextColumn(
-                "…this text",
-                help="Text to look for in the Description. Separate several with | to match any of them.",
-                required=True,
+                "…this text" if more else "Description contains",
+                help="Text to look for in the Description, upper or lower case. Separate several with | to match "
+                "any of them, like VERIZON | VZWRLSS.",
             ),
             "Classification": st.column_config.TextColumn(
                 "…and Classification has",
@@ -419,11 +452,10 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                 "Amount to", format="%.2f", min_value=0,
                 help="Only match amounts up to this much. Same as Amount from for an exact amount.",
             ),
-            "Category": st.column_config.SelectboxColumn("Set Category to", options=categories, required=True),
-            "Merchant": st.column_config.TextColumn(
-                "Set Merchant to",
-                help="Optional. Fills the Merchant column, like ACME Corp. Also listed on the Merchants tab, "
-                "where you can rename it.",
+            "Category": st.column_config.SelectboxColumn(
+                "Category", options=categories,
+                help="Optional. The Category matching transactions get. You can still change any transaction on "
+                "the master sheet.",
             ),
             "Status": st.column_config.SelectboxColumn(options=STATUSES, default="Active", required=True),
             "Start": st.column_config.DateColumn(format="M/D/YYYY", help="Only match on or after this date"),
@@ -433,7 +465,9 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
             "Current price": st.column_config.NumberColumn(
                 format="accounting", help="Latest price from the price history below"
             ),
-            "Matches": st.column_config.NumberColumn(help="Transactions on the master sheet this rule sets"),
+            "Matches": st.column_config.NumberColumn(
+                "Rows", help="Transactions on the master sheet this row sets the Merchant or Category of"
+            ),
             "Notes": st.column_config.TextColumn(width="medium"),
             "Every": st.column_config.TextColumn(help="How often a found subscription charges"),
             "Confirmed": st.column_config.CheckboxColumn(
@@ -445,43 +479,43 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                 default=False,
             ),
         },
-        # The key changes with the toggle and filters: the table keeps its old columns/rows otherwise.
-        key=f"rules_editor_{version}_{'details' if details else 'basic'}_{hash((search, tuple(pick_cats), tuple(pick_status)))}",
+        # The key changes with the toggle, sort and filters: the table keeps its old columns/rows otherwise.
+        key=f"rules_editor_{version}_{more}_{sort}_{hash((search, tuple(pick_cats), tuple(pick_status)))}",
     )
-    st.caption("Changes save automatically as soon as you finish editing a cell. Use Undo above to take one back.")
+    st.caption("Changes save as soon as you leave a cell. To delete a row, tick the box at its left and press "
+               "Delete. Use Undo above to take one back.")
+    idle = [r["name"] or r["pattern"] for r in rules
+            if not (r["category"] or r["merchant"]) or not (r["pattern"] or r["classification"])]
+    if idle:
+        st.warning("These rows do nothing yet. Each needs Description text (or a Classification) and a Merchant "
+                   "or Category: " + ", ".join(idle))
     if master is not None:
-        clashes = merchant_clashes(master_rows(raw), rules, load_merchants(rules_path))
-        if len(clashes):
-            st.warning(
-                f"{len(clashes)} rule(s) set a different merchant than the Merchants tab would for the same rows "
-                "(the rule wins): "
-                + "; ".join(f"{c['Rule']} sets {c['Rule sets']}, Merchants tab says {c['Merchants tab says']}"
-                            for _, c in clashes.iterrows())
-            )
         overlaps = rule_overlaps(master_rows(raw), rules)
         if len(overlaps):
             differ = int((~overlaps["Same result"].astype(bool)).sum())
             if differ:
                 st.warning(
-                    f"{differ} pair(s) of rules catch the same transactions but set different things. "
-                    "Only one rule is used per transaction. See *Rules that overlap* below."
+                    f"{differ} pair(s) of rows catch the same transactions but set a different Merchant or "
+                    "Category. Only one is used per transaction. See *Rows that overlap* below."
                 )
-            with st.expander(f"Rules that overlap ({len(overlaps)})", expanded=False):
+            with st.expander(f"Rows that overlap ({len(overlaps)})", expanded=False):
                 st.caption(
-                    "When two rules match the same transaction, only one is used: rules with an amount limit "
-                    "first, then rules on the Description, then rules on Classification alone. Within each group, "
-                    "the rule higher in the table wins. An overlap with the same result is harmless; otherwise "
-                    "make one rule more specific (an amount, a company or longer text) or delete it."
+                    "When two rows match the same transaction and both set the Merchant (or both set the "
+                    "Category), only one is used: rows with an amount limit first, then rows on the Description, "
+                    "then rows on Classification alone. Within each group, the row higher in Priority order wins. "
+                    "An overlap with the same result is harmless; otherwise make one more specific (an amount, a "
+                    "company or longer text) or delete it."
                 )
                 st.dataframe(
                     overlaps,
                     hide_index=True,
                     width="stretch",
                     column_config={
-                        "Used": st.column_config.TextColumn("Rule used"),
-                        "Also matches": st.column_config.TextColumn("Rule ignored for these rows"),
+                        "Used": st.column_config.TextColumn("Row used"),
+                        "Also matches": st.column_config.TextColumn("Row ignored for these transactions"),
                         "Example": st.column_config.TextColumn("Example description", width="large"),
-                        "Same result": st.column_config.CheckboxColumn(help="Both set the same Category and Merchant"),
+                        "Same result": st.column_config.CheckboxColumn(
+                            help="Both set the same Merchant and Category"),
                     },
                 )
     new_rules = merge_filtered(rules, shown, _rules_from_table(edited, shown))
@@ -489,15 +523,24 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         kept = {r["id"] for r in new_rules}
         # A found subscription you delete is remembered, so it isn't suggested again.
         dropped = [r["detected_key"] for r in rules if r["id"] not in kept and r["detected_key"]]
-        _save_and_reload(new_rules, rules_path, "Rules saved and applied.", rejected + dropped)
+        _save_and_reload(new_rules, rules_path, "Saved and applied.", rejected + dropped)
+
+    if master is not None:
+        show_merchants_by_category(master, rules)
+
+    with st.expander("How it works", expanded=False):
+        st.markdown(HOW_IT_WORKS)
+    _show_categories(raw, rules, rules_path, custom)
+    show_not_merchants(rules, not_merchants, save)
+    _show_rejected(raw, rules, rules_path, rejected)
 
     if not rules:
         return
 
     # --- One rule up close ------------------------------------------------
     st.divider()
-    st.subheader("Price history and matches")
-    names = {r["id"]: f"{r['name'] or r['pattern']} ({r['status']})" for r in rules}
+    st.subheader("One row up close: matches and price history")
+    names = {r["id"]: f"{r['name'] or r['pattern']} ({r['status']})" for r in sort_rules(rules, "Merchant A–Z")}
     rid = st.selectbox("Rule", list(names), format_func=names.get)
     rule = next(r for r in rules if r["id"] == rid)
 
@@ -544,13 +587,13 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         if master is None:
             st.caption("No transactions yet.")
         else:
-            shown = master[master["Rule"] == rid]
+            shown = master[(master["Rule"] == rid) | (master["Merchant rule"] == rid)]
             st.caption(
-                f"{len(shown)} transaction(s) on the master sheet get their Category from this rule "
-                "(not counting ones you changed by hand)."
+                f"{len(shown)} transaction(s) on the master sheet get their Category or Merchant from this rule "
+                "(not counting Categories you changed by hand)."
             )
             st.dataframe(
-                shown[["Date", "Company", "Description", "Outgoing", "Incoming"]],
+                shown[["Date", "Company", "Description", "Outgoing", "Incoming", "Merchant", "Category"]],
                 hide_index=True,
                 width="stretch",
                 column_config={
@@ -570,6 +613,7 @@ def _pick_description() -> None:
     st.session_state["new_rule_text"] = join_patterns(picked)
 
 
+@st.fragment
 def _show_rule_builder(
     master: pd.DataFrame | None,
     rules: list[dict],
@@ -579,8 +623,9 @@ def _show_rule_builder(
     raw: pd.DataFrame | None = None,
 ) -> None:
     """A step-by-step form for one new rule, with a preview of what it matches."""
-    with st.container(border=True):
-        st.markdown("##### Add a rule")
+    with st.container():
+        st.caption("For a plain *Description contains X → Merchant Y*, use Needs a merchant above or add a row to "
+                   "the table below. This form adds conditions and shows what a rule would match first.")
         if master is not None:
             descriptions = sorted(master["Description"].dropna().astype(str).unique(), key=str.lower)
             st.multiselect(
@@ -621,10 +666,10 @@ def _show_rule_builder(
             high = row[2].number_input("To", min_value=0.0, step=1.0, format="%.2f", key="new_rule_high")
 
         row = st.columns([2, 2, 2])
-        category = row[0].selectbox(
-            "then set Category to", categories, index=None, placeholder="Pick one, like Paycheck", key="new_rule_category"
+        merchant = row[0].text_input("then set Merchant to", placeholder="ACME CORP", key="new_rule_merchant")
+        category = row[1].selectbox(
+            "and/or Category to", categories, index=None, placeholder="Like Paycheck", key="new_rule_category"
         )
-        merchant = row[1].text_input("and Merchant to (optional)", placeholder="ACME Corp", key="new_rule_merchant")
         name = row[2].text_input("Rule name (optional)", placeholder=merchant or text or "ACME paycheck", key="new_rule_name")
         if category and category.lower() in CATEGORY_HINTS:
             st.caption(CATEGORY_HINTS[category.lower()])
@@ -671,9 +716,9 @@ def _show_rule_builder(
                         "Incoming": st.column_config.NumberColumn(format="accounting"),
                     },
                 )
-        ready = bool(text.strip() or picked_classes) and bool(category)
+        ready = bool(text.strip() or picked_classes) and bool(category or merchant.strip())
         if st.button("Add rule", type="primary", disabled=not ready,
-                     help=None if ready else "Fill in the text (or a Classification) and a Category"):
+                     help=None if ready else "Fill in the text (or a Classification) and a Merchant or Category"):
             for key in ("new_rule_pick", "new_rule_text", "new_rule_merchant", "new_rule_name", "new_rule_category",
                         "new_rule_classes"):
                 st.session_state.pop(key, None)

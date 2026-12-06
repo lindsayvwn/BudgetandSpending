@@ -1,6 +1,6 @@
 import pandas as pd
 
-from tracker.checks import merchant_overlaps, merge_names, rule_overlaps, similar_names
+from tracker.checks import merge_names, rule_overlaps, similar_names
 from tracker.rules import clean_rule
 
 ROWS = pd.DataFrame(
@@ -21,12 +21,11 @@ def test_similar_names_catch_misspellings_but_not_different_merchants():
     assert similar_names(["Amazon", "Amazon Video", "Chase", "Chase Credit", "Shell", "Exxon"]) == []
 
 
-def test_merge_moves_patterns_and_rules():
-    merchants = [{"name": "EXXON", "pattern": "EXXONMOBIL"}, {"name": "Exon", "pattern": "EXON GAS"}]
-    rules = [clean_rule({"id": "g", "pattern": "EXON", "category": "Gas", "merchant": "exon"})]
-    new_m, new_r = merge_names(merchants, rules, "EXON", "EXXON")
-    assert new_m == [{"name": "EXXON", "pattern": "EXXONMOBIL | EXON GAS", "category": ""}]
-    assert new_r[0]["merchant"] == "EXXON"
+def test_merge_renames_the_merchant_on_rules():
+    rules = [clean_rule({"id": "g", "pattern": "EXON", "category": "Gas", "merchant": "exon"}),
+             clean_rule({"id": "h", "pattern": "HULU", "category": "Subscription"})]
+    new = merge_names(rules, "EXON", "EXXON")
+    assert [r["merchant"] for r in new] == ["EXXON", ""]
 
 
 def test_rule_overlaps_show_which_rule_wins():
@@ -43,9 +42,15 @@ def test_rule_overlaps_show_which_rule_wins():
     assert len(rule_overlaps(ROWS, rules, only="c")) == 0
 
 
-def test_merchant_overlaps():
-    merchants = [{"name": "VERIZON", "pattern": "VERIZON"}, {"name": "VERIZON WIFI", "pattern": "VERIZON WIRELESS"}]
-    got = merchant_overlaps(ROWS, merchants)
+def test_merchant_rules_overlap_only_with_rules_that_set_a_merchant():
+    rules = [
+        clean_rule({"id": "v", "pattern": "VERIZON", "merchant": "VERIZON"}),
+        clean_rule({"id": "w", "pattern": "VERIZON WIRELESS", "merchant": "VERIZON WIFI"}),
+        # Sets only a Category, so it doesn't compete with the merchant rows.
+        clean_rule({"id": "p", "name": "Phone", "pattern": "VERIZON", "category": "Phone"}),
+    ]
+    got = rule_overlaps(ROWS, rules)
     assert got.to_dict("records") == [
-        {"Used": "VERIZON", "Also matches": "VERIZON WIFI", "Rows": 1, "Example": "VERIZON WIRELESS"}
+        {"Used": "VERIZON", "Also matches": "VERIZON WIFI", "Rows": 1, "Example": "VERIZON WIRELESS",
+         "Same result": False}
     ]

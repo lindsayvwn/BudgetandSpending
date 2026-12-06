@@ -20,8 +20,8 @@ from tracker.master import (
     save_edits,
 )
 from tracker.detect import refresh_subscriptions
-from tracker.merchants_tab import show_merchants_tab
-from tracker.rules import default_rules_path, load_categories, load_hidden_categories, load_merchants, load_rules
+from tracker.migrate import migrate_and_check
+from tracker.rules import default_rules_path, load_categories, load_hidden_categories, load_rules
 from tracker.rules_tab import show_rules_tab
 try:
     from tracker.grid import show_grid
@@ -82,7 +82,7 @@ with st.sidebar:
                 msg += f" Skipped {skipped} already in the master file."
             found = refresh_subscriptions()
             if found:
-                msg += f" Found {len(found)} possible subscription(s). Check them on the Spending Rules tab."
+                msg += f" Found {len(found)} possible subscription(s). Check them on the Rules & merchants page."
             st.session_state["upload_msg"] = msg
             if choice == add_new:
                 st.session_state["pick_company"] = company
@@ -92,24 +92,42 @@ with st.sidebar:
     st.caption(f"Master file: `{DEFAULT_MASTER_PATH}`")
     st.caption(f"Rules file: `{RULES_PATH}`")
 
-# Once each time the app is opened: look for subscriptions, then apply the saved rules.
+# Once each time the app is opened: move an old merchant list into rules (with a backup),
+# look for subscriptions, then apply the saved rules.
 if "rules_applied" not in st.session_state:
+    moved = migrate_and_check(RULES_PATH, load_raw())
+    if moved:
+        st.session_state["migrated"] = moved
     found = refresh_subscriptions()
     if found:
-        st.toast(f"Found {len(found)} possible subscription(s). Check them on the Spending Rules tab.")
+        st.toast(f"Found {len(found)} possible subscription(s). Check them on the Rules & merchants page.")
     st.session_state["rules_applied"] = True
 
 raw = load_raw()
 rules = load_rules(RULES_PATH)
-spending_tab, rules_tab, merchants_tab = st.tabs(["Spending", "Spending Rules", "Merchants"])
+if "migrated" in st.session_state:
+    moved = st.session_state["migrated"]
+    with st.container(border=True):
+        st.success(
+            f"Merchants and spending rules are now one list on the Rules & merchants page. Your {moved['moved']} "
+            f"merchant entries became {moved['rules']} new row(s) there. A copy of your rules file from before is "
+            f"saved as `{moved['backup'].name}` in the data folder."
+        )
+        if len(moved["changed"]):
+            st.warning(f"{len(moved['changed'])} transaction(s) got a different Merchant or Category. Check them:")
+            st.dataframe(moved["changed"], hide_index=True, width="stretch")
+        else:
+            st.caption("Every transaction kept the same Merchant and Category.")
+        if st.button("OK, got it"):
+            st.session_state.pop("migrated")
+            st.rerun()
+# Only the page you're on is drawn, so a click doesn't redo the work of every tab.
+PAGES = ["Spending", "Rules & merchants"]
+page = st.segmented_control("Page", PAGES, default="Spending", key="page", label_visibility="collapsed") or "Spending"
 
-with rules_tab:
+if page == "Rules & merchants":
     show_rules_tab(raw, rules, RULES_PATH)
-
-with merchants_tab:
-    show_merchants_tab(raw, RULES_PATH)
-
-with spending_tab:
+else:
     if raw.empty:
         st.info("Upload a statement CSV in the sidebar to get started.")
         st.stop()
@@ -158,7 +176,7 @@ with spending_tab:
         "Click a Category or Notes cell to change it; it saves by itself as soon as you leave the cell. "
         "A Category you pick here beats any spending rule."
     )
-    master = build_master(raw, rules, with_rule=True, merchants=load_merchants(RULES_PATH))
+    master = build_master(raw, rules, with_rule=True).drop(columns="Merchant rule")
     rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
     master["Rule"] = master["Rule"].map(lambda rid: rule_names.get(rid, ""))
     category_choices = visible_categories(
@@ -168,15 +186,16 @@ with spending_tab:
         master["Category"].dropna(),
     )
     tab_rows = {tab: rows_for_tab(master, tab) for tab in SHEET_TABS}
-    tabs = st.tabs([f"{tab} ({len(tab_rows[tab])})" for tab in SHEET_TABS])
-    edited_tabs = []
-    for tab, container in zip(SHEET_TABS, tabs):
-        with container:
-            shown = show_grid(tab_rows[tab], category_choices, key=f"master_grid_{tab}")
-            out = pd.to_numeric(shown["Outgoing"], errors="coerce").sum()
-            inc = pd.to_numeric(shown["Incoming"], errors="coerce").sum()
-            st.caption(f"Showing {len(shown)} of {len(tab_rows[tab])} rows · Outgoing ${out:,.2f} · Incoming ${inc:,.2f}")
-            edited_tabs.append(shown)
+    # One sheet at a time, so only one big table is drawn.
+    labels = {f"{tab} ({len(tab_rows[tab])})": tab for tab in SHEET_TABS}
+    picked = st.segmented_control("Sheet", list(labels), default=list(labels)[0], key="sheet",
+                                  label_visibility="collapsed")
+    tab = labels.get(picked, SHEET_TABS[0])
+    shown = show_grid(tab_rows[tab], category_choices, key=f"master_grid_{tab}")
+    out = pd.to_numeric(shown["Outgoing"], errors="coerce").sum()
+    inc = pd.to_numeric(shown["Incoming"], errors="coerce").sum()
+    st.caption(f"Showing {len(shown)} of {len(tab_rows[tab])} rows · Outgoing ${out:,.2f} · Incoming ${inc:,.2f}")
+    edited_tabs = [shown]
     # Save edits as soon as a cell changes, so nothing is lost if you forget.
     merged = merge_edits(master, edited_tabs)
     cols = ["Category", "Notes"]
