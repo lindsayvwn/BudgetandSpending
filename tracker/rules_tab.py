@@ -8,9 +8,9 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from .categories import PRESET_CATEGORIES, category_users, visible_categories
+from .categories import PRESET_CATEGORIES, category_users, rename_category, visible_categories
 from .detect import describe, update_rules_from_data
-from .master import build_master, master_rows, rebuild_master
+from .master import build_master, master_rows, rebuild_master, rename_override, set_override
 from .checks import rule_overlaps
 from .merchant_inbox import show_lookalikes, show_merchants_by_category, show_needs_merchant, show_not_merchants
 from .rules import (
@@ -190,10 +190,12 @@ def _save_and_reload(
     undoable: bool = True,
     hidden: list[str] | None = None,
     not_merchants: list[str] | None = None,
+    renamed: tuple[list[str], str] | None = None,
 ) -> None:
     """Save, re-apply the rules to the master file and redraw. The step before can be undone once.
 
     `hidden` replaces the list of removed standard categories, `not_merchants` the not-a-merchant list.
+    `renamed` is (row ids, old name) of hand-picked Categories a rename changed, so Undo can put them back.
     """
     if undoable:
         st.session_state["rules_undo"] = {
@@ -203,6 +205,7 @@ def _save_and_reload(
             "categories": load_categories(rules_path),
             "hidden": load_hidden_categories(rules_path),
             "not_merchants": load_not_merchants(rules_path),
+            "renamed": renamed,
         }
     else:
         st.session_state.pop("rules_undo", None)
@@ -214,18 +217,29 @@ def _save_and_reload(
     rebuild_master(rules_path=rules_path)
     _bump("rules_editor_version")
     st.session_state["rules_message"] = message
+    st.session_state["rules_message_new"] = True
     st.rerun()
 
 
 def _show_message_and_undo(rules_path: Path) -> None:
-    """The last change, with an Undo button that stays until the next change."""
+    """The last change, with an Undo button that stays until the next change.
+
+    The box is always there (empty when there's no message), so the page below it keeps its
+    place: a box appearing above would make Streamlit redraw everything under it, which
+    closes open sections and moves the page.
+    """
+    slot = st.container()
     message = st.session_state.get("rules_message")
     if not message:
         return
+    if st.session_state.pop("rules_message_new", False):
+        st.toast(message)  # you're probably scrolled down, away from the box at the top
     undo = st.session_state.get("rules_undo")
-    cols = st.columns([5, 1])
+    cols = slot.columns([5, 1])
     cols[0].success(message)
     if undo and cols[1].button("Undo", help="Put things back the way they were before this change"):
+        if undo.get("renamed"):
+            set_override(*undo["renamed"])
         _save_and_reload(undo["rules"], rules_path, f"Undid: {undo['what']}", undo["rejected"],
                          undo["categories"], undoable=False, hidden=undo.get("hidden"),
                          not_merchants=undo.get("not_merchants"))
@@ -291,8 +305,10 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
         st.caption(
             "Every category in the Category lists on this page and the master sheet: the "
             "standard ones, the ones from your statements (like Shopping from a Chase file) and the ones you added. "
-            "Remove takes it out of those lists. A category can't be removed while a rule (or merchant) sets it. "
-            "Saved in your rules file, never on GitHub."
+            "Rename changes it everywhere: in your rules and merchants, and on transactions where you picked it "
+            "by hand. Remove takes it out of those lists; a category can't be removed while a rule (or merchant) "
+            "sets it. Categories that come from your statements can't be renamed, because the statement's text "
+            "stays the same. Saved in your rules file, never on GitHub."
         )
         with st.form("add_category", clear_on_submit=True, border=False):
             cols = st.columns([4, 1])
@@ -312,15 +328,28 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
             key = name.casefold()
             kind = "Standard" if key in standard else "Yours" if key in yours else (
                 "From statements" if key in statement_counts else "Picked on transactions")
-            cols = st.columns([3, 1, 2])
+            cols = st.columns([3, 1, 1, 2])
             cols[0].write(name)
             cols[1].caption(kind)
+            if kind != "From statements":
+                with cols[2].popover("Rename"):
+                    with st.form(f"rename_cat_{name}", border=False):
+                        to = st.text_input("New name", value=name, key=f"rename_to_{name}")
+                        if st.form_submit_button("Rename", type="primary"):
+                            to = " ".join(to.split())
+                            if to and to != name:
+                                merged = to.casefold() != key and to.casefold() in {c.casefold() for c in names}
+                                new_rules, new_custom, new_hidden = rename_category(name, to, rules, custom, hidden)
+                                ids = rename_override(name, to)
+                                note = f" It was merged with the existing {to}." if merged else ""
+                                _save_and_reload(new_rules, rules_path, f"Renamed the category {name} to {to}.{note}",
+                                                 categories=new_custom, hidden=new_hidden, renamed=(ids, name))
             users = category_users(name, rules)
             if users:
                 shown = ", ".join(users[:3]) + (f" and {len(users) - 3} more" if len(users) > 3 else "")
-                cols[2].caption(f"Used by {shown}")
+                cols[3].caption(f"Used by {shown}")
                 continue
-            if cols[2].button("Remove", key=f"remove_cat_{name}",
+            if cols[3].button("Remove", key=f"remove_cat_{name}",
                               help=f"{statement_counts[key]} transaction(s) keep it from the statement until you "
                               "change them" if key in statement_counts else None):
                 _save_and_reload(
@@ -370,7 +399,8 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     rejected = load_rejected(rules_path)
     custom = load_categories(rules_path)
     not_merchants = load_not_merchants(rules_path)
-    _show_review(rules, rules_path, rejected)
+    with st.container():  # comes and goes; the container keeps the rest of the page in place
+        _show_review(rules, rules_path, rejected)
 
     def save(new_rules: list[dict], message: str, not_merchants: list[str] | None = None) -> None:
         _save_and_reload(new_rules, rules_path, message, not_merchants=not_merchants)
@@ -392,8 +422,9 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         _show_rule_builder(master, rules, rules_path, categories, companies, raw)
 
     st.markdown(f"##### Your rules & merchants ({len(rules)})")
-    if master is not None:
-        show_lookalikes(master, rules, save)
+    with st.container():
+        if master is not None:
+            show_lookalikes(master, rules, save)
     f1, f2, f3, f4 = st.columns([3, 2, 2, 2])
     search = f1.text_input("Filter", placeholder="Search merchant, text, name, notes", key="rules_filter_text")
     pick_cats = f2.multiselect(
@@ -486,38 +517,40 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                "Delete. Use Undo above to take one back.")
     idle = [r["name"] or r["pattern"] for r in rules
             if not (r["category"] or r["merchant"]) or not (r["pattern"] or r["classification"])]
+    idle_slot = st.container()
     if idle:
-        st.warning("These rows do nothing yet. Each needs Description text (or a Classification) and a Merchant "
+        idle_slot.warning("These rows do nothing yet. Each needs Description text (or a Classification) and a Merchant "
                    "or Category: " + ", ".join(idle))
-    if master is not None:
-        overlaps = rule_overlaps(master_rows(raw), rules)
-        if len(overlaps):
-            differ = int((~overlaps["Same result"].astype(bool)).sum())
-            if differ:
-                st.warning(
-                    f"{differ} pair(s) of rows catch the same transactions but set a different Merchant or "
-                    "Category. Only one is used per transaction. See *Rows that overlap* below."
-                )
-            with st.expander(f"Rows that overlap ({len(overlaps)})", expanded=False):
-                st.caption(
-                    "When two rows match the same transaction and both set the Merchant (or both set the "
-                    "Category), only one is used: rows with an amount limit first, then rows on the Description, "
-                    "then rows on Classification alone. Within each group, the row higher in Priority order wins. "
-                    "An overlap with the same result is harmless; otherwise make one more specific (an amount, a "
-                    "company or longer text) or delete it."
-                )
-                st.dataframe(
-                    overlaps,
-                    hide_index=True,
-                    width="stretch",
-                    column_config={
-                        "Used": st.column_config.TextColumn("Row used"),
-                        "Also matches": st.column_config.TextColumn("Row ignored for these transactions"),
-                        "Example": st.column_config.TextColumn("Example description", width="large"),
-                        "Same result": st.column_config.CheckboxColumn(
-                            help="Both set the same Merchant and Category"),
-                    },
-                )
+    with st.container():  # comes and goes; keeps what follows in place
+        if master is not None:
+            overlaps = rule_overlaps(master_rows(raw), rules)
+            if len(overlaps):
+                differ = int((~overlaps["Same result"].astype(bool)).sum())
+                if differ:
+                    st.warning(
+                        f"{differ} pair(s) of rows catch the same transactions but set a different Merchant or "
+                        "Category. Only one is used per transaction. See *Rows that overlap* below."
+                    )
+                with st.expander(f"Rows that overlap ({len(overlaps)})", expanded=False):
+                    st.caption(
+                        "When two rows match the same transaction and both set the Merchant (or both set the "
+                        "Category), only one is used: rows with an amount limit first, then rows on the Description, "
+                        "then rows on Classification alone. Within each group, the row higher in Priority order wins. "
+                        "An overlap with the same result is harmless; otherwise make one more specific (an amount, a "
+                        "company or longer text) or delete it."
+                    )
+                    st.dataframe(
+                        overlaps,
+                        hide_index=True,
+                        width="stretch",
+                        column_config={
+                            "Used": st.column_config.TextColumn("Row used"),
+                            "Also matches": st.column_config.TextColumn("Row ignored for these transactions"),
+                            "Example": st.column_config.TextColumn("Example description", width="large"),
+                            "Same result": st.column_config.CheckboxColumn(
+                                help="Both set the same Merchant and Category"),
+                        },
+                    )
     new_rules = merge_filtered(rules, shown, _rules_from_table(edited, shown))
     if new_rules != rules:
         kept = {r["id"] for r in new_rules}

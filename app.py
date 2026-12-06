@@ -23,6 +23,7 @@ from tracker.detect import refresh_subscriptions
 from tracker.migrate import migrate_and_check
 from tracker.rules import default_rules_path, load_categories, load_hidden_categories, load_rules
 from tracker.rules_tab import show_rules_tab
+from tracker.scroll import keep_scroll
 try:
     from tracker.grid import show_grid
 except ImportError:  # streamlit-aggrid isn't installed yet
@@ -105,9 +106,10 @@ if "rules_applied" not in st.session_state:
 
 raw = load_raw()
 rules = load_rules(RULES_PATH)
+notice = st.container()  # always there, so the page below doesn't move when it goes away
 if "migrated" in st.session_state:
     moved = st.session_state["migrated"]
-    with st.container(border=True):
+    with notice.container(border=True):
         st.success(
             f"Merchants and spending rules are now one list on the Rules & merchants page. Your {moved['moved']} "
             f"merchant entries became {moved['rules']} new row(s) there. A copy of your rules file from before is "
@@ -124,6 +126,9 @@ if "migrated" in st.session_state:
 # Only the page you're on is drawn, so a click doesn't redo the work of every tab.
 PAGES = ["Spending", "Rules & merchants"]
 page = st.segmented_control("Page", PAGES, default="Spending", key="page", label_visibility="collapsed") or "Spending"
+
+with st.sidebar:
+    keep_scroll(page)  # a save redraws the page; this keeps you where you were
 
 if page == "Rules & merchants":
     show_rules_tab(raw, rules, RULES_PATH)

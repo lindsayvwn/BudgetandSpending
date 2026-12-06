@@ -47,3 +47,20 @@ def category_users(name: str, rules: list[dict]) -> list[str]:
     """Rules that set a category, like ["rule Hulu", "rule CHEWY"]. Empty when it can be removed."""
     key = name.strip().lower()
     return [f"rule {r.get('name') or r.get('pattern')}" for r in rules if str(r.get("category") or "").lower() == key]
+
+
+def rename_category(old: str, new: str, rules: list[dict], custom: list[str], hidden: list[str]):
+    """Rename a category in the rules and the category lists. Returns (rules, custom, hidden).
+
+    Renaming a standard category hides the standard name and adds the new one as yours.
+    A new name that is already a category merges the two.
+    """
+    old_key, new = old.strip().casefold(), " ".join(str(new).split())
+    rules = [{**r, "category": new} if str(r.get("category") or "").strip().casefold() == old_key else r for r in rules]
+    custom = [c for c in custom if c.casefold() != old_key]
+    if new.casefold() not in {c.casefold() for c in PRESET_CATEGORIES} | {c.casefold() for c in custom}:
+        custom.append(new)
+    hidden = [h for h in hidden if h.casefold() != new.casefold()]
+    if old_key in {c.casefold() for c in PRESET_CATEGORIES} and old_key != new.casefold():
+        hidden.append(next(c for c in PRESET_CATEGORIES if c.casefold() == old_key))
+    return rules, custom, hidden

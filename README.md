@@ -60,8 +60,13 @@ The standard categories (Gas, Paycheck, Subscription, Utilities) live in
 `tracker/categories.py`. On the Rules & merchants page, **Your categories** lists
 every category in the pick lists once: the standard ones, the ones your
 statements bring in (like Shopping or Travel from a Chase file), the ones
-picked on transactions and the ones you added. Any of them can be removed, but only when no rule
-sets it. The list says which rule is using it. A removed standard category is saved in `rules.json` (so it stays
+picked on transactions and the ones you added. **Rename** changes a category
+everywhere at once: in your rules and merchants, in the pick lists, and on
+transactions where you picked it by hand (Undo puts it all back). Renaming to
+a name that already exists merges the two. Categories that come from your
+statements can't be renamed, because the statement's text stays the same. Any
+category can be removed, but only when no rule sets it. The list says which
+rule is using it. A removed standard category is saved in `rules.json` (so it stays
 off GitHub), and typing its name in Add category brings it back.
 
 `data/rules.json` also holds your merchants (they are rules too, see below),
@@ -73,7 +78,9 @@ merchants and companies never get committed.
 ## Rules & merchants
 
 The app has two pages, **Spending** and **Rules & merchants**, picked at the
-top. Only the page you're on is drawn, so clicks stay quick.
+top. Only the page you're on is drawn, so clicks stay quick. After you save
+something the page stays where you were scrolled, and the green message also
+pops up in the corner so you see it without scrolling up.
 
 **Rules & merchants** is one list for everything the app fills in by itself.
 Each row says: when the Description contains this text, set the **Merchant**
