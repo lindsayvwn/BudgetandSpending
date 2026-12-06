@@ -184,3 +184,13 @@ def test_merchants_in_category():
     assert list(got["Merchant"]) == ["EXXON", "SHELL", "MOBIL"]
     assert list(got["Transactions"]) == [2, 1, 0] and got.loc[0, "Outgoing"] == 75.0
     assert list(got["Default Category"]) == [True, False, True]
+
+
+def test_filter_needs_merchant_groups():
+    from tracker.merchants_tab import filter_groups
+
+    groups = pd.DataFrame({"Pattern": ["LYFT", "Check"], "Example": ["LYFT   *RIDE SUN 7AM", "Check #174"],
+                           "Suggested": ["LYFT", "CHECK"]})
+    assert list(filter_groups(groups, "lyft *ride")["Pattern"]) == ["LYFT"]
+    assert list(filter_groups(groups, "#174")["Pattern"]) == ["Check"]
+    assert len(filter_groups(groups, "")) == 2

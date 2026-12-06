@@ -203,6 +203,22 @@ def save_merchants(path: Path, merchants: list[dict] | None = None, not_merchant
     os.replace(tmp, path)
 
 
+def load_hidden_categories(path: Path) -> list[str]:
+    """Standard categories you removed."""
+    return [str(c) for c in _read_file(path).get("hidden_categories", [])]
+
+
+def save_hidden_categories(path: Path, hidden: list[str]) -> None:
+    path = Path(path)
+    data = _read_file(path)
+    data.setdefault("version", 2)
+    data["hidden_categories"] = sorted({h.strip() for h in hidden if h and h.strip()}, key=str.lower)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def load_categories(path: Path) -> list[str]:
     """Category choices you added yourself."""
     return [str(c) for c in _read_file(path).get("categories", [])]
@@ -226,7 +242,7 @@ def save_rules(
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = _read_file(path)
     payload = {
-        **{k: v for k, v in existing.items() if k in ("merchants", "not_merchants")},
+        **{k: v for k, v in existing.items() if k in ("merchants", "not_merchants", "hidden_categories")},
         "version": 2,
         "rules": [clean_rule(r) for r in rules],
         "rejected": sorted(set(rejected)),
