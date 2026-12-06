@@ -14,11 +14,12 @@ from typing import IO
 
 import pandas as pd
 
-from .importers import AMAZON_SOURCE, BANK_SOURCE, _make_ids, read_amazon_csv, read_bank_csv
+from .importers import AMAZON_SOURCE, BANK_SOURCE, _make_ids, read_amazon_csv, read_bank_csv, read_savings_csv
 
 AMAZON_LAYOUT = "Card: Transaction Date, Description, Type, Amount (like Amazon/Chase)"
 BANK_LAYOUT = "Bank: Post Date, Description, Debit, Credit (like Bank Account)"
-LAYOUTS = {AMAZON_LAYOUT: read_amazon_csv, BANK_LAYOUT: read_bank_csv}
+SIGNED_BANK_LAYOUT = "Bank: Date, Description, Type, Amount, Current balance (one signed Amount)"
+LAYOUTS = {AMAZON_LAYOUT: read_amazon_csv, BANK_LAYOUT: read_bank_csv, SIGNED_BANK_LAYOUT: read_savings_csv}
 DETECT = "Detect from the file"
 BUILT_IN = [{"name": AMAZON_SOURCE, "layout": AMAZON_LAYOUT}, {"name": BANK_SOURCE, "layout": BANK_LAYOUT}]
 
@@ -65,6 +66,9 @@ def detect_layout(file: str | IO) -> str | None:
     cols = {str(c).strip() for c in header.columns}
     if {"Debit", "Credit"} <= cols:
         return BANK_LAYOUT
+    # Checked before the card layout, which also has Type and Amount.
+    if "Current balance" in cols or ({"Date", "Amount"} <= cols and "Transaction Date" not in cols):
+        return SIGNED_BANK_LAYOUT
     if {"Type", "Amount"} <= cols:
         return AMAZON_LAYOUT
     return None
@@ -80,8 +84,8 @@ def read_statement(file: str | IO, name: str, layout: str) -> tuple[pd.DataFrame
         layout = detect_layout(file)
         if layout is None:
             raise ValueError(
-                "Couldn't tell what kind of file this is. It needs Debit and Credit columns (bank) "
-                "or Type and Amount columns (card). Pick the layout yourself to see which columns are missing."
+                "Couldn't tell what kind of file this is. It needs Debit and Credit columns (bank), "
+                "Date and Amount columns (bank with one Amount) or Transaction Date, Type and Amount columns (card). Pick the layout yourself to see which columns are missing."
             )
     rows = LAYOUTS[layout](file)
     rows["source"] = name.strip()

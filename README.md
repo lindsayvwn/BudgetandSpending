@@ -30,7 +30,7 @@ Both live in the `data/` folder:
 
 * `master_transactions.csv` is your master sheet, with the columns
   **Date, Date Character, Company, Description, Outgoing, Incoming,
-  Remuneration, Category, Merchant, Notes, Balance, Classification**. For a
+  Remuneration, Category, Merchant, Notes, Balance, Classification, Transfer**. For a
   card it lists purchases that count as spending (payments, and purchases
   cancelled by a matching payment or return, are left out). Every bank
   account row is listed.
@@ -300,9 +300,11 @@ heading to sort.
 Row counts and Outgoing/Incoming totals under each table follow the filters.
 
 * **Expenditure**: every row not in the tabs below.
-* **Income**: Classification `PAYCHECK`, or Category `Paycheck`.
+* **Income**: Classification `PAYCHECK` or `DIRECT_DEPOSIT`, or Category `Paycheck`.
 * **Credit Card Payments**: Classification starting with `CREDIT_CA`
   (such as `CREDIT_CARD_PAYMENT`).
+* **Transfers**: the two sides of a move between your own accounts (see
+  *Transfers between your accounts*).
 * **Master**: all rows.
 
 Click a Category or Notes cell to change it. It saves by itself as soon as you leave the cell.
@@ -327,6 +329,25 @@ The table uses the `streamlit-aggrid` package. After updating, install it once:
 |---|---|
 | Amazon card | Transaction Date, Post Date, Description, Category, Type, Amount, Memo |
 | Bank Account | Account Number, Post Date, Check, Description, Debit, Credit, Status, Balance, Classification |
+| Bank with one Amount (add it with **➕ Add new…**) | Date, Description, Type, Amount, Current balance, Status |
+
+For the one-Amount bank file: Date goes to Date, Description to Description,
+a negative Amount to Outgoing and a positive one to Incoming, Current balance
+to Balance, and Type (WITHDRAWAL, INTEREST_EARNED, DIRECT_DEPOSIT) to
+Classification. A DIRECT_DEPOSIT goes on the Income tab like a PAYCHECK.
+
+### Transfers between your accounts
+
+Moving money from one account to another shows up twice: a withdrawal in one
+file and a deposit in the other (for example CAMBRIDGE SAVINGS BANK −10,000 in
+one, Deposit Transfer +10,000 in Bank Account). The app links the two: same
+amount, one out and one in, different companies, dates at most 4 days apart,
+and at least one of them reads like a transfer (TRANSFER, WITHDRAWAL, DEPOSIT
+or BANK in its Classification or Description). Both rows stay on the master
+sheet, the **Transfer** column says where the money went or came from, and
+they move to the **Transfers** tab, so they count as neither spending nor
+income on Insights. Paychecks, direct deposits, interest and credit card
+payments are never linked. The rules live in `tracker/transfers.py`.
 
 The spending chart still counts card purchases only; bank rows are on the
 master sheet but not in the chart yet.

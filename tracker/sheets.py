@@ -4,7 +4,9 @@ Tabs, checked in this order:
 
 * Credit Card Payments: Classification starts with "CREDIT_CA" (covers
   CREDIT_CARD_PAYMENT and shortened forms like CREDIT_CAD_PAYM).
-* Income: Classification is PAYCHECK, or Category is Paycheck.
+* Transfers: one side of a move between your own accounts (the Transfer
+  column is filled, see transfers.py). Kept out of spending and income.
+* Income: Classification is PAYCHECK or DIRECT_DEPOSIT, or Category is Paycheck.
 * Expenditure: every other row.
 * Master: all rows.
 """
@@ -16,16 +18,19 @@ import pandas as pd
 EXPENDITURE = "Expenditure"
 INCOME = "Income"
 CARD_PAYMENTS = "Credit Card Payments"
+TRANSFERS = "Transfers"
 MASTER = "Master"
-SHEET_TABS = [EXPENDITURE, INCOME, CARD_PAYMENTS, MASTER]
+SHEET_TABS = [EXPENDITURE, INCOME, CARD_PAYMENTS, TRANSFERS, MASTER]
 
 def sheet_of(master: pd.DataFrame) -> pd.Series:
     """Which tab (other than Master) each row belongs to."""
     classification = master["Classification"].fillna("").astype(str).str.strip().str.upper()
     category = master["Category"].fillna("").astype(str).str.strip().str.lower()
     sheet = pd.Series(EXPENDITURE, index=master.index, dtype=object)
-    sheet[(classification == "PAYCHECK") | (category == "paycheck")] = INCOME
+    sheet[classification.isin(["PAYCHECK", "DIRECT_DEPOSIT"]) | (category == "paycheck")] = INCOME
     sheet[classification.str.startswith("CREDIT_CA")] = CARD_PAYMENTS
+    if "Transfer" in master.columns:
+        sheet[master["Transfer"].fillna("").astype(str).str.strip() != ""] = TRANSFERS
     return sheet
 
 
