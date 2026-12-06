@@ -6,6 +6,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from .master import DATA_DIR
 from .insights import (
     ALL_TIME,
     by_category,
@@ -14,6 +15,10 @@ from .insights import (
     in_year,
     is_rent,
     left_out_payments,
+    load_not_spending,
+    not_spending_rows,
+    save_not_spending,
+    settings_path,
     over_time,
     paycheck_rows,
     paycheck_summary,
@@ -372,9 +377,14 @@ def _paycheck_view(pay_all: pd.DataFrame, spend_all: pd.DataFrame, year: int | N
 
 # --- Page -------------------------------------------------------------------
 
-def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool) -> None:
+def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_spending: list[str]) -> None:
     """Say what isn't counted, so the totals can be checked against the Data page."""
     bits = ["Only money going out is counted; refunds and other money coming in don't lower spending."]
+    skipped = in_year(not_spending_rows(master, not_spending), year)
+    if len(skipped):
+        per = skipped.groupby("item")["spent"].agg(["sum", "size"])
+        listed = ", ".join(f"{name} ({_usd(float(r['sum']))}, {int(r['size'])} row(s))" for name, r in per.iterrows())
+        bits.append(f"Not counted as spending: {listed}.")
     paid = in_year(left_out_payments(master), year)
     if len(paid):
         bits.append(f"{len(paid)} credit card payment(s) ({_usd(float(paid['spent'].sum()))}) are left out "
@@ -386,10 +396,38 @@ def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool) -> Non
     st.caption(" ".join(bits))
 
 
+def _not_spending_editor(master: pd.DataFrame, items: list[str], path) -> None:
+    with st.expander(f"Not counted as spending ({len(items)})"):
+        st.caption(
+            "Money going out that isn't spending, like moving money into an investment account "
+            "(FID BKG SVC LLC is Fidelity). A row is left out of every spending figure when its Description "
+            "contains one of these, or its Merchant or Category is one. Pick a merchant or category, or type "
+            "any text from a Description and press Enter. Paychecks aren't affected."
+        )
+        merchants = master["Merchant"].fillna("").astype(str).str.strip()
+        categories = master["Category"].fillna("").astype(str).str.strip()
+        options = list(dict.fromkeys(items + sorted(set(merchants[merchants != ""]) | set(categories[categories != ""]))))
+        picked = st.multiselect("Not counted as spending", options, default=items, accept_new_options=True,
+                                key="ins_not_spending", label_visibility="collapsed",
+                                placeholder="Add a merchant, category or Description text")
+        if [p.strip() for p in picked] != items:
+            save_not_spending(path, picked)
+            st.toast("Saved. Spending figures updated.")
+            st.rerun()
+        skipped = not_spending_rows(master, items)
+        if len(skipped):
+            show = skipped.sort_values("date", ascending=False)[["Date", "Company", "Description", "item", "spent"]]
+            st.dataframe(show.rename(columns={"item": "Left out by", "spent": "Amount"}), hide_index=True,
+                         width="stretch", height=min(300, 38 + 35 * len(show)),
+                         column_config={"Amount": st.column_config.NumberColumn(format="dollar")})
+
+
 def show_insights(master: pd.DataFrame) -> None:
     st.markdown(_CSS, unsafe_allow_html=True)
     pay_all = paycheck_rows(master)
     years = years_in(spending_rows(master), pay_all)
+    path = settings_path(DATA_DIR)
+    not_spending = load_not_spending(path)
 
     view_col, range_col, year_col, rent_col = st.columns([2, 2, 1.2, 1.4], vertical_alignment="center")
     view = view_col.segmented_control("Insights", ["Spending", "Paychecks"], default="Spending",
@@ -401,8 +439,9 @@ def show_insights(master: pd.DataFrame) -> None:
         year = year_col.selectbox("Year", years, key="ins_year", label_visibility="collapsed")
     no_rent = rent_col.toggle("Exclude rent", key="ins_no_rent",
                               help="Leave out every row whose Category is Rent, so you see what you control.")
-    spend_all = spending_rows(master, exclude_rent=no_rent)
-    _left_out_note(master, year, no_rent)
+    spend_all = spending_rows(master, exclude_rent=no_rent, not_spending=not_spending)
+    _left_out_note(master, year, no_rent, not_spending)
+    _not_spending_editor(master, not_spending, path)
 
     if view == "Paychecks":
         _paycheck_view(pay_all, spend_all, year)

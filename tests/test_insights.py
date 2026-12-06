@@ -115,3 +115,27 @@ def test_cash_flow():
     assert set(flow["kind"]) == {"Paychecks", "Spent"}
     jan = flow[flow["label"] == "Jan 2026"].set_index("kind")["value"]
     assert jan["Paychecks"] == 4100 and jan["Spent"] == 40
+
+
+def test_not_spending_list(tmp_path):
+    from tracker.insights import load_not_spending, not_spending_rows, save_not_spending, settings_path
+
+    m = pd.concat([M, master([
+        ("2026-10-01", "SOFI", "FID BKG SVC LLC", 10000.0, None, "Investing", "", "", "DIRECT_PAY"),
+        ("2026-10-05", "Bank", "Robinhood", 200.0, None, "Brokerage", "", "", "OTHER"),
+    ])])
+    path = settings_path(tmp_path)
+    items = load_not_spending(path)
+    assert items == ["FID BKG SVC LLC"]  # the default until you change it
+    assert "FID BKG SVC LLC" in set(spending_rows(m)["Description"])
+    s = spending_rows(m, not_spending=items)
+    assert "FID BKG SVC LLC" not in set(s["Description"])
+    skipped = not_spending_rows(m, items)
+    assert skipped["spent"].sum() == 10000 and set(skipped["item"]) == {"FID BKG SVC LLC"}
+
+    save_not_spending(path, ["fid bkg", "brokerage", "FID BKG", " "])
+    assert load_not_spending(path) == ["fid bkg", "brokerage"]
+    s = spending_rows(m, not_spending=load_not_spending(path))
+    assert not ({"FID BKG SVC LLC", "Robinhood"} & set(s["Description"]))
+    save_not_spending(path, [])
+    assert load_not_spending(path) == []
