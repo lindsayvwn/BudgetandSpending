@@ -89,13 +89,14 @@ def test_merchant_table_lists_both_sources_a_to_z_and_edits_reach_rules():
 
     # Rename a rule's merchant, delete Amazon, add Venmo, try to change a rule's text.
     edited = [
-        {"key": "r:p", "name": "ACME Corp", "pattern": "DEPOSIT - ACH ACME"},
-        {"key": "r:w", "name": "Mom's Wifi", "pattern": "something else"},
-        {"key": "m:0", "name": "Verizon", "pattern": "VZWRLSS|VERIZON"},
+        {"key": "n:acme", "name": "ACME Corp", "pattern": "DEPOSIT - ACH ACME"},
+        {"key": "n:mom's wifi", "name": "Mom's Wifi", "pattern": "something else"},
+        {"key": "n:verizon", "name": "Verizon", "pattern": "VZWRLSS|VERIZON"},
         {"key": "", "name": "Venmo", "pattern": "VENMO - PAYMENT"},
     ]
     new_m, new_r, ignored = apply_merchant_edits(merchants, rules, table, edited)
-    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS | VERIZON", "category": ""}, {"name": "VENMO", "pattern": "VENMO - PAYMENT", "category": ""}]
+    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS | VERIZON", "category": ""},
+                     {"name": "VENMO", "pattern": "VENMO - PAYMENT", "category": ""}]
     by_id = {r["id"]: r for r in new_r}
     assert by_id["p"]["merchant"] == "ACME CORP" and by_id["w"]["pattern"] == "Verizon"
     assert ignored == ["Mom's wifi"]
@@ -103,7 +104,29 @@ def test_merchant_table_lists_both_sources_a_to_z_and_edits_reach_rules():
     # Deleting a rule row clears the merchant but keeps the rule; hidden rows are untouched.
     shown = filter_merchant_table(table, "acme")
     new_m, new_r, _ = apply_merchant_edits(merchants, rules, shown, [])
-    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS", "category": ""}, {"name": "AMAZON", "pattern": "AMZN", "category": ""}] and {r["id"]: r["merchant"] for r in new_r} == {"w": "MOM'S WIFI", "p": "", "h": ""}
+    assert new_m == [{"name": "VERIZON", "pattern": "VZWRLSS", "category": ""}, {"name": "AMAZON", "pattern": "AMZN", "category": ""}]
+    assert {r["id"]: r["merchant"] for r in new_r} == {"w": "MOM'S WIFI", "p": "", "h": ""}
+
+
+def test_a_merchant_set_in_two_places_is_one_row():
+    from tracker.merchants import apply_merchant_edits, consolidate, merchant_table
+    from tracker.rules import clean_rule
+
+    merchants = [{"name": "National Grid", "pattern": "National Grid"}]
+    rules = [clean_rule({"id": "g", "name": "National Grid", "pattern": "National Grid", "category": "Utilities",
+                         "merchant": "NATIONAL GRID"})]
+    table = merchant_table(merchants, rules)
+    assert len(table) == 1
+    assert table[0]["set_by"] == "Merchants tab + rule National Grid" and table[0]["tabs"] == [0]
+    # Renaming the one row renames both places; deleting clears both.
+    new_m, new_r, _ = apply_merchant_edits(
+        merchants, rules, table, [{"key": table[0]["key"], "name": "NGRID", "pattern": "National Grid"}])
+    assert new_m[0]["name"] == "NGRID" and new_r[0]["merchant"] == "NGRID"
+    new_m, new_r, _ = apply_merchant_edits(merchants, rules, table, [])
+    assert new_m == [] and new_r[0]["merchant"] == "" and new_r[0]["category"] == "Utilities"
+    # Two Merchants-tab entries with one name become one.
+    assert consolidate([{"name": "Lyft", "pattern": "LYFT *AIRPORT"}, {"name": "LYFT", "pattern": "LYFT", "category": "Travel"}]) == [
+        {"name": "LYFT", "pattern": "LYFT *AIRPORT | LYFT", "category": "Travel"}]
 
 
 def test_new_names_use_existing_spelling_and_clashes_are_listed():
@@ -194,3 +217,9 @@ def test_filter_needs_merchant_groups():
     assert list(filter_groups(groups, "lyft *ride")["Pattern"]) == ["LYFT"]
     assert list(filter_groups(groups, "#174")["Pattern"]) == ["Check"]
     assert len(filter_groups(groups, "")) == 2
+
+
+def test_merchant_patterns_are_listed_once():
+    from tracker.merchants import clean_merchant
+
+    assert clean_merchant({"name": "x", "pattern": "National Grid | national  grid | NGRID"})["pattern"] == "National Grid | NGRID"

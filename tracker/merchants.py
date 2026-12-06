@@ -57,7 +57,13 @@ _NOT_MERCHANT_WORDS = {"CHECK", "TRANSFER", "TRANSFER FROM", "TRANSFER TO", "ATM
 def clean_merchant(item: dict) -> dict:
     """name, pattern and an optional default category ("" for none)."""
     name = str(item.get("name") or "").strip().upper()  # kept in capitals, like EXXON
-    pattern = join_patterns(str(item.get("pattern") or "").split(PATTERN_SEPARATOR))
+    seen: set[str] = set()
+    parts = []
+    for part in str(item.get("pattern") or "").split(PATTERN_SEPARATOR):
+        if part.strip() and " ".join(part.split()).casefold() not in seen:
+            seen.add(" ".join(part.split()).casefold())
+            parts.append(part)
+    pattern = join_patterns(parts)  # each text once, so "National Grid | National Grid" can't happen
     category = item.get("category")
     category = "" if category is None or (isinstance(category, float) and pd.isna(category)) else str(category).strip()
     return {"name": name, "pattern": pattern, "category": category}
@@ -188,22 +194,67 @@ def canonical_name(name: str, names: list[str]) -> str:
     return name
 
 
-def merchant_table(merchants: list[dict], rules: list[dict]) -> list[dict]:
-    """One row per merchant mapping plus one per rule that sets a merchant, A to Z by name.
+def _rule_label(rule: dict) -> str:
+    return rule["name"] or rule["pattern"] or f"Classification {rule['classification']}"
 
-    key is "m:<index>" for a Merchants-tab mapping and "r:<rule id>" for a rule.
+
+def merchant_table(merchants: list[dict], rules: list[dict]) -> list[dict]:
+    """One row per merchant name, A to Z, however many places set it.
+
+    A name saved on the Merchants tab and also set by rules' "Set Merchant to" is one
+    row, so NATIONAL GRID never shows twice. Each row has key ("n:<NAME>"), name,
+    pattern, category, set_by, and tabs / rule_ids saying where it comes from.
     """
-    rows = [
-        {"key": f"m:{i}", "name": m["name"], "pattern": m["pattern"], "category": m["category"],
-         "set_by": MERCHANTS_TAB}
-        for i, m in enumerate(clean_merchant(m) for m in merchants)
-    ]
+    groups: dict[str, dict] = {}
+
+    def group(name: str) -> dict:
+        return groups.setdefault(name.casefold(), {"name": name, "tabs": [], "rule_ids": [], "rules": []})
+
+    for i, m in enumerate(clean_merchant(m) for m in merchants):
+        if m["name"]:
+            g = group(m["name"])
+            g["tabs"].append(i)
+            g.setdefault("tab_items", []).append(m)
     for r in (clean_rule(r) for r in rules):
         if r["merchant"]:
-            pattern = r["pattern"] or (f"Classification {r['classification']}" if r["classification"] else "")
-            rows.append({"key": f"r:{r['id']}", "name": r["merchant"], "pattern": pattern,
-                         "category": r["category"], "set_by": f"Rule: {r['name'] or r['pattern']}"})
-    return sorted(rows, key=lambda x: (x["name"].casefold(), x["set_by"] != MERCHANTS_TAB, x["pattern"].casefold()))
+            g = group(r["merchant"])
+            g["rule_ids"].append(r["id"])
+            g["rules"].append(r)
+    rows = []
+    for g in groups.values():
+        tab_items = g.get("tab_items", [])
+        if tab_items:
+            pattern = clean_merchant({"pattern": PATTERN_SEPARATOR.join(m["pattern"] for m in tab_items)})["pattern"]
+            category = next((m["category"] for m in tab_items if m["category"]), "")
+        else:
+            pattern = join_patterns([r["pattern"] or f"Classification {r['classification']}" for r in g["rules"]])
+            category = g["rules"][0]["category"]
+        names = [_rule_label(r) for r in g["rules"]]
+        if tab_items and names:
+            set_by = f"{MERCHANTS_TAB} + rule {', '.join(names)}"
+        elif tab_items:
+            set_by = MERCHANTS_TAB
+        else:
+            set_by = ("Rule: " if len(names) == 1 else "Rules: ") + ", ".join(names)
+        rows.append({"key": f"n:{g['name'].casefold()}", "name": g["name"], "pattern": pattern, "category": category,
+                     "set_by": set_by, "tabs": g["tabs"], "rule_ids": g["rule_ids"]})
+    return sorted(rows, key=lambda x: x["name"].casefold())
+
+
+def consolidate(merchants: list[dict]) -> list[dict]:
+    """Fold Merchants-tab entries with the same name into one (patterns combined, first default Category kept)."""
+    out: list[dict] = []
+    for m in (clean_merchant(m) for m in merchants):
+        same = next((o for o in out if o["name"] == m["name"]), None)
+        if same is None:
+            out.append(m)
+            continue
+        for pattern in m["pattern"].split(PATTERN_SEPARATOR):
+            if pattern.strip():
+                merged = add_mapping([same], same["name"], pattern.strip())
+                same["pattern"] = merged[0]["pattern"]
+        same["category"] = same["category"] or m["category"]
+    return out
 
 
 def filter_merchant_table(rows: list[dict], text: str) -> list[dict]:
@@ -216,54 +267,57 @@ def apply_merchant_edits(
 ) -> tuple[list[dict], list[dict], list[str]]:
     """Apply edits from the Your merchants table to both the mappings and the rules.
 
-    `shown` is the rows that were in the (maybe filtered) table and `edited` what came
-    back (key, name, pattern and optionally category). A rule row sets that rule's "Set Merchant to"; deleting it clears the
-    merchant (the rule stays). A rule's text can only change on the Spending Rules
-    tab, so those edits are left out and their rule names returned.
+    `shown` is the merchant_table rows that were in the (maybe filtered) table and
+    `edited` what came back (key, name, pattern and optionally category; new rows have
+    no key). A rename reaches every place that sets the merchant. Deleting a row
+    removes the Merchants-tab entry and clears the merchant on its rules (the rules
+    stay). Description text and Default Category edit the Merchants-tab entry; for a
+    merchant only rules set, the text can only change on the Spending Rules tab (those
+    rule names are returned) and the Category edits the rules' Category.
     Returns (merchants, rules, rules whose text edit was ignored).
     """
     merchants = [clean_merchant(m) for m in merchants]
     rules = [clean_rule(r) for r in rules]
     names = known_names(merchants, rules)
-    shown_keys = {r["key"] for r in shown}
-    original = {r["key"]: r for r in shown}
     by_key = {r["key"]: r for r in edited if r.get("key")}
-    ignored = []
+    ignored: list[str] = []
+    drop_tabs: set[int] = set()
+    rule_updates: dict[str, dict] = {}
 
-    new_merchants = []
-    for i, m in enumerate(merchants):
-        key = f"m:{i}"
-        if key not in shown_keys:
-            new_merchants.append(m)
-        elif key in by_key:
-            row = by_key[key]
-            name, pattern = str(row.get("name") or "").strip(), str(row.get("pattern") or "").strip()
-            if name and pattern:
-                new_merchants.append(clean_merchant(
-                    {"name": canonical_name(name, names), "pattern": pattern, "category": row.get("category")}
-                ))
+    for row in shown:
+        new = by_key.get(row["key"])
+        tabs, rule_ids = row.get("tabs", []), row.get("rule_ids", [])
+        if new is None:  # deleted
+            drop_tabs.update(tabs)
+            for rid in rule_ids:
+                rule_updates[rid] = {"merchant": ""}
+            continue
+        name = canonical_name(new.get("name"), [n for n in names if n.casefold() != row["name"].casefold()])
+        if not name:
+            continue
+        pattern = str(new.get("pattern") or "").strip()
+        category = str(new.get("category") or "").strip()
+        if tabs:
+            first, *rest = tabs
+            merchants[first] = clean_merchant({"name": name, "pattern": pattern or row["pattern"], "category": category})
+            drop_tabs.update(rest)
+        elif pattern and pattern != row["pattern"]:
+            ignored.extend(_rule_label(r) for r in rules if r["id"] in rule_ids)
+        for rid in rule_ids:
+            update = {"merchant": name}
+            if not tabs and category:  # a rule always needs a Category, so a blank one is left as it was
+                update["category"] = category
+            rule_updates[rid] = update
 
-    new_rules = []
-    for r in rules:
-        key = f"r:{r['id']}"
-        if key in shown_keys:
-            row = by_key.get(key)
-            name = canonical_name(row.get("name"), names) if row else ""
-            if row and str(row.get("pattern") or "").strip() != original[key]["pattern"]:
-                ignored.append(r["name"] or r["pattern"])
-            r = {**r, "merchant": name}
-            category = str((row or {}).get("category") or "").strip()
-            if row and category:  # a rule always needs a Category, so a blank one is left as it was
-                r["category"] = category
-        new_rules.append(r)
-
+    new_merchants = [m for i, m in enumerate(merchants) if i not in drop_tabs]
+    new_rules = [{**r, **rule_updates.get(r["id"], {})} for r in rules]
     for row in edited:
         if row.get("key"):
             continue
         name, pattern = str(row.get("name") or "").strip(), str(row.get("pattern") or "").strip()
         if name and pattern:
             new_merchants = add_mapping(new_merchants, canonical_name(name, names), pattern, row.get("category") or "")
-    return new_merchants, new_rules, ignored
+    return consolidate(new_merchants), new_rules, ignored
 
 
 def merchant_clashes(rows: pd.DataFrame, rules: list[dict], merchants: list[dict]) -> pd.DataFrame:

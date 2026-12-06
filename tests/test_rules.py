@@ -266,3 +266,17 @@ def test_categories_in_use_cannot_be_removed_and_standard_ones_can_be_hidden(tmp
     save_rules(rules, rules_p)  # saving rules keeps the hidden list
     assert load_hidden_categories(rules_p) == ["Gas"]
     assert standard_categories(load_hidden_categories(rules_p)) == ["Paycheck", "Subscription", "Utilities"]
+
+
+def test_categories_are_listed_once(tmp_path):
+    import json
+
+    from tracker.categories import merge_categories
+    from tracker.rules import load_categories
+
+    rules_p = tmp_path / "rules.json"
+    rules_p.write_text(json.dumps({"version": 2, "rules": [], "categories": ["Utilities", "Nala", "nala ", "Rent"]}))
+    assert load_categories(rules_p) == ["Nala", "Rent"]  # Utilities is standard now
+    save_rules([], rules_p)  # the next save cleans the file
+    assert json.loads(rules_p.read_text())["categories"] == ["Nala", "Rent"]
+    assert merge_categories(["Utilities", "Gas"], ["utilities", "Rent", ""], ["GAS "]) == ["Gas", "Rent", "Utilities"]
