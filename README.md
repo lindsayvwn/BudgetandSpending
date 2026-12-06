@@ -83,6 +83,7 @@ Card Payments and Master tabs).
 
 **Insights** turns the master sheet into a dashboard. At the top, pick
 **Spending** or **Paychecks**, and **All Time** or **By Year** (then the year).
+It opens on **By Year** for the current year (or the latest year with data).
 
 * **Spending** opens with a summary card: total spent, average per month, the
   change from the year before, paychecks in, money left over, savings rate,

@@ -524,11 +524,13 @@ def show_insights(master: pd.DataFrame) -> None:
                                                                      vertical_alignment="center")
     view = view_col.segmented_control("Insights", ["Spending", "Paychecks"], default="Spending",
                                       key="ins_view", label_visibility="collapsed") or "Spending"
-    scope = range_col.segmented_control("Time", [ALL_TIME, "By Year"], default=ALL_TIME,
+    scope = range_col.segmented_control("Time", [ALL_TIME, "By Year"], default="By Year",
                                         key="ins_scope", label_visibility="collapsed") or ALL_TIME
     year = None
     if scope == "By Year" and years:
-        year = year_col.selectbox("Year", years, key="ins_year", label_visibility="collapsed")
+        this_year = pd.Timestamp.today().year  # open on this year, or the latest year with data
+        year = year_col.selectbox("Year", years, index=years.index(this_year) if this_year in years else 0,
+                                  key="ins_year", label_visibility="collapsed")
     no_rent = rent_col.toggle("Exclude rent", key="ins_no_rent",
                               help="Leave out every row whose Category is Rent, so you see what you control. "
                                    "When off, rent counts at your share (set under Rent split).")
