@@ -76,8 +76,8 @@ with st.expander("Table view"):
         hide_index=True,
     )
 
-# --- Master spending sheet ------------------------------------------------
-st.subheader("Master spending sheet")
+# --- Master sheet ---------------------------------------------------------
+st.subheader("Master sheet")
 st.caption("Change a Category or add Notes, then click Save changes.")
 master = build_master(raw)
 category_choices = sorted(set(PRESET_CATEGORIES) | set(master["Category"].dropna()) - {""})
@@ -87,12 +87,14 @@ edited = st.data_editor(
     width="stretch",
     height=420,
     column_order=[c for c in master.columns if c != "Date Character"],
-    disabled=["Date", "Date Character", "Company", "Spent", "Remuneration", "Merchant"],
+    disabled=[c for c in master.columns if c not in ("Category", "Notes")],
     column_config={
         "Date": st.column_config.DateColumn(format="M/D/YYYY"),
-        "Spent": st.column_config.NumberColumn(format="accounting"),
+        "Outgoing": st.column_config.NumberColumn(format="accounting"),
+        "Incoming": st.column_config.NumberColumn(format="accounting"),
+        "Balance": st.column_config.NumberColumn(format="accounting"),
         "Category": st.column_config.SelectboxColumn(options=category_choices),
-        "Notes": st.column_config.TextColumn(width="large"),
+        "Notes": st.column_config.TextColumn(width="medium"),
     },
     key="master_editor",
 )

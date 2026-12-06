@@ -1,8 +1,8 @@
-"""Read a card's CSV export and convert it to one shared layout.
+"""Read a card or bank CSV export and convert it to one shared layout.
 
 Every importer returns a DataFrame with the columns in RAW_COLUMNS.
-Amounts keep the card's sign convention: purchases are negative, credits
-(payments and returns) are positive.
+Amounts are signed: money going out (purchases, debits) is negative and
+money coming in (payments, returns, deposits) is positive.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ RAW_COLUMNS = [
     "type",
     "amount",
     "memo",
+    "balance",
+    "classification",
 ]
 
 AMAZON_COLUMNS = {
@@ -35,6 +37,7 @@ AMAZON_COLUMNS = {
 }
 
 AMAZON_SOURCE = "Amazon"  # also fills the Company column
+BANK_SOURCE = "Bank Account"
 
 
 def _make_ids(df: pd.DataFrame) -> pd.Series:
@@ -47,6 +50,12 @@ def _make_ids(df: pd.DataFrame) -> pd.Series:
     keys = df[key_cols].astype(str).agg("|".join, axis=1)
     occurrence = keys.groupby(keys).cumcount().astype(str)
     return (keys + "|" + occurrence).map(lambda k: hashlib.sha1(k.encode()).hexdigest()[:16])
+
+
+def _to_number(values: pd.Series) -> pd.Series:
+    """Turn text like "$1,234.50" into numbers; blanks become 0."""
+    cleaned = values.astype(str).str.strip().str.replace(",", "").str.replace("$", "")
+    return pd.to_numeric(cleaned.replace("", "0"))
 
 
 def read_amazon_csv(file: str | IO) -> pd.DataFrame:
@@ -66,12 +75,54 @@ def read_amazon_csv(file: str | IO) -> pd.DataFrame:
     df["transaction_date"] = pd.to_datetime(df["transaction_date"], format="mixed").dt.date
     df["post_date"] = pd.to_datetime(df["post_date"].replace("", None), format="mixed").dt.date
     df["amount"] = pd.to_numeric(df["amount"].str.replace(",", "").str.replace("$", ""))
+    df["balance"] = ""
+    df["classification"] = ""
     df["source"] = AMAZON_SOURCE
     df["id"] = _make_ids(df)
     return df[RAW_COLUMNS]
 
 
-# Company name shown in the app -> reader. Add new cards here as they come.
+def read_bank_csv(file: str | IO) -> pd.DataFrame:
+    """Read a bank account CSV export.
+
+    Expected columns: Account Number, Post Date, Check, Description, Debit,
+    Credit, Status, Balance, Classification. Debit is money out, Credit is
+    money in; both are written as positive numbers in the file.
+    """
+    raw = pd.read_csv(file, dtype=str, keep_default_na=False)
+    raw.columns = [c.strip() for c in raw.columns]
+
+    missing = [c for c in ("Post Date", "Description", "Debit", "Credit") if c not in raw.columns]
+    if missing:
+        raise ValueError(
+            "This doesn't look like a bank account CSV. Missing column(s): " + ", ".join(missing)
+        )
+
+    def col(name: str) -> pd.Series:
+        return raw[name].astype(str).str.strip() if name in raw.columns else pd.Series("", index=raw.index)
+
+    post_date = pd.to_datetime(col("Post Date"), format="mixed").dt.date
+    df = pd.DataFrame(
+        {
+            # The bank file only has a Post Date, so it is also the transaction date.
+            "transaction_date": post_date,
+            "post_date": post_date,
+            "description": col("Description"),
+            "category": "",
+            "type": "",
+            "amount": (_to_number(col("Credit")).abs() - _to_number(col("Debit")).abs()).round(2),
+            "memo": "",
+            "balance": col("Balance").str.replace(",", "").str.replace("$", ""),
+            "classification": col("Classification"),
+        }
+    )
+    df["source"] = BANK_SOURCE
+    df["id"] = _make_ids(df)
+    return df[RAW_COLUMNS]
+
+
+# Company name shown in the app -> reader. Add new cards and banks here as they come.
 IMPORTERS = {
     AMAZON_SOURCE: read_amazon_csv,
+    BANK_SOURCE: read_bank_csv,
 }
