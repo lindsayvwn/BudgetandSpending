@@ -159,7 +159,9 @@ row came from.)
 * **Needs a merchant** lists descriptions that no rule or merchant covers yet,
   with a suggested name (for example `WDRL-POS AMZN Mktp US` → Amazon). Pick
   **Save merchant** in the Action column to keep it, after fixing the name if
-  you like. It saves straight away, and **Undo** takes it back.
+  you like. **Fill in all suggestions** picks an Action for every row at once, and
+  you can change any you disagree with. Nothing saves until you click **Save
+  choices**, and **Undo** takes the whole batch back.
 * Rows that aren't a store, like `Check #166` or a transfer, get a hint. Pick
   **Not a merchant** and they stop showing up.
 * **Your merchants** lists each merchant with the description text that
