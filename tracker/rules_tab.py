@@ -250,7 +250,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     st.caption(
         "A rule says: when a transaction looks like this, set its Category (and Merchant) to that. "
         "For example, Description contains DEPOSIT - ACH ACME means Category Paycheck, Merchant ACME Corp. "
-        "See *How it works* below for the details."
+        "Open *How it works* below for the details."
     )
     _show_message_and_undo(rules_path)
 
@@ -259,8 +259,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     _show_review(rules, rules_path, rejected)
     _show_rejected(raw, rules, rules_path, rejected)
 
-    with st.container(border=True):
-        st.markdown("##### How it works")
+    with st.expander("How it works", expanded=False):
         st.markdown(HOW_IT_WORKS)
 
     _show_categories(rules, rules_path, custom)
@@ -285,7 +284,8 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         hide_index=True,
         width="stretch",
         num_rows="dynamic",
-        column_order=BASIC_COLUMNS + (DETAIL_COLUMNS if details else []),
+        # Subscription details go right after the rule's name, so they're in view when switched on.
+        column_order=BASIC_COLUMNS[:1] + (DETAIL_COLUMNS if details else []) + BASIC_COLUMNS[1:],
         disabled=["Current price", "Matches", "Every"],
         column_config={
             "Name": st.column_config.TextColumn("Rule name", help="A label for the rule, like Hulu"),
@@ -332,7 +332,8 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                 default=False,
             ),
         },
-        key=f"rules_editor_{version}",
+        # The key changes with the toggle: the table keeps its old columns otherwise.
+        key=f"rules_editor_{version}_{'details' if details else 'basic'}",
     )
     st.caption("Changes save automatically as soon as you finish editing a cell. Use Undo above to take one back.")
     new_rules = _rules_from_table(edited, rules)
