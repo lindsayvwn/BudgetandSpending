@@ -21,12 +21,14 @@ from .rules import (
     join_patterns,
     load_categories,
     load_hidden_categories,
+    load_ignored,
     load_not_merchants,
     match_rules,
     load_rejected,
     load_rules,
     new_id,
     save_hidden_categories,
+    save_ignored,
     save_not_merchants,
     save_rules,
 )
@@ -191,10 +193,12 @@ def _save_and_reload(
     hidden: list[str] | None = None,
     not_merchants: list[str] | None = None,
     renamed: tuple[list[str], str] | None = None,
+    ignored: dict | None = None,
 ) -> None:
     """Save, re-apply the rules to the master file and redraw. The step before can be undone once.
 
     `hidden` replaces the list of removed standard categories, `not_merchants` the not-a-merchant list.
+    `ignored` replaces the dismissed warnings (see rules.load_ignored).
     `renamed` is (row ids, old name) of hand-picked Categories a rename changed, so Undo can put them back.
     """
     if undoable:
@@ -206,6 +210,7 @@ def _save_and_reload(
             "hidden": load_hidden_categories(rules_path),
             "not_merchants": load_not_merchants(rules_path),
             "renamed": renamed,
+            "ignored": load_ignored(rules_path),
         }
     else:
         st.session_state.pop("rules_undo", None)
@@ -214,6 +219,8 @@ def _save_and_reload(
         save_hidden_categories(rules_path, hidden)
     if not_merchants is not None:
         save_not_merchants(rules_path, not_merchants)
+    if ignored is not None:
+        save_ignored(rules_path, ignored)
     rebuild_master(rules_path=rules_path)
     _bump("rules_editor_version")
     st.session_state["rules_message"] = message
@@ -242,7 +249,7 @@ def _show_message_and_undo(rules_path: Path) -> None:
             set_override(*undo["renamed"])
         _save_and_reload(undo["rules"], rules_path, f"Undid: {undo['what']}", undo["rejected"],
                          undo["categories"], undoable=False, hidden=undo.get("hidden"),
-                         not_merchants=undo.get("not_merchants"))
+                         not_merchants=undo.get("not_merchants"), ignored=undo.get("ignored"))
 
 
 HOW_IT_WORKS = """
@@ -301,7 +308,9 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
     standard = {c.casefold() for c in PRESET_CATEGORIES}
     yours = {c.casefold() for c in custom}
     names = visible_categories(hidden, custom, [r["category"] for r in rules], statement, picked)
-    with st.expander(f"Your categories ({len(names)})"):
+    # The label stays the same when a category is added or removed, so the section stays open.
+    with st.expander("Your categories"):
+        st.caption(f"{len(names)} categories.")
         st.caption(
             "Every category in the Category lists on this page and the master sheet: the "
             "standard ones, the ones from your statements (like Shopping from a Chase file) and the ones you added. "
@@ -362,8 +371,34 @@ def _show_categories(raw: pd.DataFrame, rules: list[dict], rules_path: Path, cus
                        + ". Type one in the box above and click Add category to bring it back.")
 
 
+def _show_dismissed(rules: list[dict], rules_path: Path) -> None:
+    """Warnings you marked Keep separate, each with Warn again."""
+    ignored = load_ignored(rules_path)
+    with st.expander("Kept separate"):
+        if not (ignored["names"] or ignored["rows"]):
+            st.caption("Nothing yet. Look-alike names and possible duplicates you mark Keep separate are listed here.")
+            return
+        st.caption("Warnings you dismissed. Warn again brings one back.")
+        by_id = {r["id"]: r for r in rules}
+        for pair in ignored["names"]:
+            cols = st.columns([4, 1])
+            cols[0].write(f"Names {pair[0]} and {pair[1]}")
+            if cols[1].button("Warn again", key=f"unignore_names_{'_'.join(pair)}"):
+                _save_and_reload(rules, rules_path, f"You'll be warned about {pair[0]} and {pair[1]} again.",
+                                 ignored={**ignored, "names": [p for p in ignored["names"] if p != pair]})
+        for group in ignored["rows"]:
+            names = [by_id[i]["merchant"] or by_id[i]["pattern"] for i in group if i in by_id]
+            if not names:
+                continue  # those rows are gone
+            cols = st.columns([4, 1])
+            cols[0].write("Rows " + ", ".join(names))
+            if cols[1].button("Warn again", key=f"unignore_rows_{'_'.join(group)}"):
+                _save_and_reload(rules, rules_path, "Those rows can be listed as possible duplicates again.",
+                                 ignored={**ignored, "rows": [g for g in ignored["rows"] if g != group]})
+
+
 def _show_rejected(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejected: list[str]) -> None:
-    with st.expander(f"Rejected suggestions ({len(rejected)})"):
+    with st.expander("Rejected suggestions"):
         if not rejected:
             st.caption("Nothing rejected yet.")
             return
@@ -393,13 +428,14 @@ def _describe_rule(r: dict) -> str:
 
 def _show_duplicates(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejected: list[str]) -> None:
     """Rows that say the same thing, with a button to fold each group into one."""
-    groups = duplicate_groups(rules)
+    ignored = load_ignored(rules_path)
+    groups = [g for g in duplicate_groups(rules) if sorted(g) not in ignored["rows"]]
     if not groups:
         return
     rows = master_rows(raw)
     by_id = {r["id"]: r for r in rules}
     effects = [merge_effect(rows, rules, g) for g in groups]
-    with st.expander(f"Possible duplicates ({len(groups)})", expanded=True):
+    with st.expander("Possible duplicates", expanded=True):
         st.caption(
             "These rows set the same Merchant, or one's text covers the other's, and nothing they set disagrees. "
             "Often one is a subscription the app found and one is a merchant you saved. Merge folds each group "
@@ -424,6 +460,11 @@ def _show_duplicates(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rej
             if cols[1].button("Merge into one row", key=f"merge_dupes_{n}_{g[0]}"):
                 new, dropped = merge_rules(rules, g)
                 _save_and_reload(new, rules_path, f"Merged {len(g)} rows into one for {name}.", rejected + dropped)
+            if cols[1].button("Keep separate", key=f"keep_dupes_{n}_{g[0]}",
+                              help="These rows are meant to be separate. Stop listing them here."):
+                _save_and_reload(rules, rules_path, f"Keeping the {name} rows separate. They won't be listed "
+                                 "as possible duplicates again.",
+                                 ignored={**ignored, "rows": ignored["rows"] + [sorted(g)]})
 
 
 def _counts(master: pd.DataFrame | None) -> dict[str, int]:
@@ -449,8 +490,9 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     with st.container():  # comes and goes; the container keeps the rest of the page in place
         _show_review(rules, rules_path, rejected)
 
-    def save(new_rules: list[dict], message: str, not_merchants: list[str] | None = None) -> None:
-        _save_and_reload(new_rules, rules_path, message, not_merchants=not_merchants)
+    def save(new_rules: list[dict], message: str, not_merchants: list[str] | None = None,
+             ignored: dict | None = None) -> None:
+        _save_and_reload(new_rules, rules_path, message, not_merchants=not_merchants, ignored=ignored)
 
     master = build_master(raw, rules, with_rule=True) if not raw.empty else None
     counts = _counts(master)
@@ -471,7 +513,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     st.markdown(f"##### Your rules & merchants ({len(rules)})")
     with st.container():
         if master is not None:
-            show_lookalikes(master, rules, save)
+            show_lookalikes(master, rules, save, load_ignored(rules_path))
             _show_duplicates(raw, rules, rules_path, rejected)
     f1, f2, f3, f4 = st.columns([3, 2, 2, 2])
     search = f1.text_input("Filter", placeholder="Search merchant, text, name, notes", key="rules_filter_text")
@@ -614,6 +656,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     _show_categories(raw, rules, rules_path, custom)
     show_not_merchants(rules, not_merchants, save)
     _show_rejected(raw, rules, rules_path, rejected)
+    _show_dismissed(rules, rules_path)
 
     if not rules:
         return

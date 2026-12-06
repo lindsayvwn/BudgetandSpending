@@ -127,7 +127,11 @@ a suggested name (for example `WDRL-POS AMZN Mktp US` → AMAZON).
 
 Merchant names are saved in capitals, so `Exxon` becomes `EXXON` and one
 business is always spelled one way. A name that looks like a misspelling of
-another (`EXON` next to `EXXON`) gets a warning and a **Merge** button.
+another (`EXON` next to `EXXON`) gets a warning and a **Merge** button. If
+they really are two different businesses, click **Keep separate** and that
+pair isn't flagged again. **Possible duplicates** has the same button. Both
+are remembered in `rules.json` and listed under **Kept separate** at the
+bottom of the page, where **Warn again** brings one back.
 
 **Merchants by category** (read only): pick a category to see which
 merchants' transactions land in it on the master sheet, with the number of

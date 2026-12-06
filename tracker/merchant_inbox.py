@@ -153,15 +153,23 @@ def show_needs_merchant(master: pd.DataFrame, rules: list[dict], not_merchants: 
         save(new_rules, message, not_merchants=new_not if new_not != not_merchants else None)
 
 
-def show_lookalikes(master: pd.DataFrame, rules: list[dict], save: Save) -> None:
-    """A warning and a Merge button for each merchant name that looks like a misspelling of another."""
+def show_lookalikes(master: pd.DataFrame, rules: list[dict], save: Save, ignored: dict | None = None) -> None:
+    """A warning for each merchant name that looks like a misspelling of another, with Merge and
+    Keep separate (for two businesses that only look alike, remembered in your rules file)."""
+    ignored = ignored or {"names": [], "rows": []}
     counts = master["Merchant"].fillna("").astype(str).str.upper()
     counts = counts[counts != ""].value_counts().to_dict()
     for odd, meant in similar_names(merchant_names_in(rules), counts):
-        cols = st.columns([5, 2])
+        if sorted([odd, meant]) in ignored["names"]:
+            continue
+        cols = st.columns([5, 2, 2])
         cols[0].warning(f"**{odd}** looks like a misspelling of **{meant}**.")
         if cols[1].button(f"Merge {odd} into {meant}", key=f"merge_{odd}_{meant}"):
             save(merge_names(rules, odd, meant), f"Merged {odd} into {meant}.")
+        if cols[2].button("Keep separate", key=f"keep_{odd}_{meant}",
+                          help="They're different businesses. Don't warn about these two again."):
+            save(rules, f"Keeping {odd} and {meant} separate. You won't be warned about them again.",
+                 ignored={**ignored, "names": ignored["names"] + [sorted([odd, meant])]})
 
 
 def show_merchants_by_category(master: pd.DataFrame, rules: list[dict]) -> None:
@@ -194,7 +202,7 @@ def show_merchants_by_category(master: pd.DataFrame, rules: list[dict]) -> None:
 
 
 def show_not_merchants(rules: list[dict], not_merchants: list[str], save: Save) -> None:
-    with st.expander(f"Not a merchant ({len(not_merchants)})"):
+    with st.expander("Not a merchant"):  # no count in the label, so it stays open after a change
         st.caption("Descriptions containing any of these never need a merchant, like checks and transfers. "
                    "Delete a row to bring them back to Needs a merchant.")
         version = st.session_state.get("merchants_version", 0)
