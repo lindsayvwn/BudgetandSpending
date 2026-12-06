@@ -32,7 +32,7 @@ from .rules import PATTERN_SEPARATOR, clean_rule, join_patterns, match_rules, ru
 _BANK_PREFIXES = [
     r"WDRL-POS", r"WDRL-ACH", r"WDRL", r"DEPOSIT\s*-\s*ACH", r"DEPOSIT", r"POS PURCHASE", r"POS",
     r"ACH DEBIT", r"ACH CREDIT", r"ACH", r"DEBIT CARD PURCHASE", r"PURCHASE", r"RECURRING",
-    r"SQ", r"TST", r"PAYPAL", r"PP", r"CHECKCARD", r"DBT", r"ONLINE",
+    r"SQ", r"TST", r"PAYPAL", r"PPY", r"PP", r"DD", r"SP", r"IC", r"CHECKCARD", r"DBT", r"ONLINE",
 ]
 _PREFIX_RE = re.compile(r"^(?:(?:" + "|".join(_BANK_PREFIXES) + r")\b[\s*#:-]*)+", re.IGNORECASE)
 
@@ -78,8 +78,16 @@ def strip_bank_prefix(description: str) -> str:
 
 
 def merchant_key(description: str) -> str:
-    """The part of a description that names the business, used to group rows and as the pattern."""
-    return merchant_pattern(strip_bank_prefix(description)).rstrip(" -*#,:")
+    """The part of a description that names the business, used to group rows and as the pattern.
+
+    Card processors write "MERCHANT*DETAIL" ("LYFT *AIRPORT 11-10", "LYFT *RIDE SUN 7AM"),
+    so only the part before the * is kept: both become LYFT and one pattern covers every ride.
+    """
+    text = strip_bank_prefix(description)
+    before = text.split("*", 1)[0].strip(" -#,:")
+    if "*" in text and sum(ch.isalpha() for ch in before) >= 2:
+        text = before
+    return merchant_pattern(text).rstrip(" -*#,:")
 
 
 def suggest_name(key: str) -> str:

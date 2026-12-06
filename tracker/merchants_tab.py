@@ -123,7 +123,11 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
     else:
         table = groups.head(MAX_GROUPS).copy()
         table["Merchant"] = table["Suggested"].where(~table["Not a merchant?"], "")
-        table["Hint"] = table["Not a merchant?"].map(lambda x: "Check or transfer?" if x else "")
+        existing = {m["name"] for m in merchants}
+        table["Hint"] = [
+            "Check or transfer?" if odd else (f"Adds to {name}" if name in existing else "")
+            for odd, name in zip(table["Not a merchant?"], table["Merchant"])
+        ]
         prefill = st.session_state.get("merchants_prefill", "")
         if prefill == "all":
             table["Action"] = table["Not a merchant?"].map(lambda x: "Not a merchant" if x else "Save merchant")
