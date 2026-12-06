@@ -7,8 +7,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from tracker.categories import PRESET_CATEGORIES
 from tracker.importers import IMPORTERS
-from tracker.master import DEFAULT_MASTER_PATH, add_to_master, load_master
+from tracker.master import DEFAULT_MASTER_PATH, add_to_master, build_master, load_raw, save_edits
 from tracker.spending import match_credits_to_sales, spending_by_year
 
 BAR_COLOR = "#257de0"
@@ -19,7 +20,7 @@ st.title("Spending Tracker")
 # --- Upload ----------------------------------------------------------------
 with st.sidebar:
     st.header("Add a statement")
-    card = st.selectbox("Card", list(IMPORTERS))
+    card = st.selectbox("Company", list(IMPORTERS))
     uploaded = st.file_uploader("Statement CSV", type=["csv"])
     if uploaded is not None and st.button("Add to master file", type="primary"):
         try:
@@ -34,14 +35,14 @@ with st.sidebar:
             st.success(msg)
     st.caption(f"Master file: `{DEFAULT_MASTER_PATH}`")
 
-master = load_master()
-if master.empty:
+raw = load_raw()
+if raw.empty:
     st.info("Upload a statement CSV in the sidebar to get started.")
     st.stop()
 
 # --- Spending by year ------------------------------------------------------
 st.subheader("Spending by calendar year")
-yearly = spending_by_year(master)
+yearly = spending_by_year(raw)
 yearly["label"] = yearly["spent"].map(lambda v: f"${v:,.2f}")
 yearly["year"] = yearly["year"].astype(str)
 
@@ -61,13 +62,37 @@ with st.expander("Table view"):
         hide_index=True,
     )
 
+# --- Master spending sheet ------------------------------------------------
+st.subheader("Master spending sheet")
+st.caption("Change a Category or add Notes, then click Save changes.")
+master = build_master(raw)
+category_choices = sorted(set(PRESET_CATEGORIES) | set(master["Category"].dropna()) - {""})
+edited = st.data_editor(
+    master,
+    hide_index=True,
+    width="stretch",
+    height=420,
+    disabled=["Date", "Date Character", "Company", "Spent", "Remuneration", "Merchant"],
+    column_config={
+        "Date": st.column_config.DateColumn(format="M/D/YYYY"),
+        "Spent": st.column_config.NumberColumn(format="accounting"),
+        "Category": st.column_config.SelectboxColumn(options=category_choices),
+        "Notes": st.column_config.TextColumn(width="large"),
+    },
+    key="master_editor",
+)
+if st.button("Save changes"):
+    save_edits(edited)
+    st.success("Saved.")
+    st.rerun()
+
 # --- How each row was counted ---------------------------------------------
 with st.expander("How each transaction was counted"):
     st.caption(
         "A Payment or Return that exactly matches an earlier Sale cancels it. "
         "Payments with no matching Sale are treated as bill payments and ignored."
     )
-    detail = match_credits_to_sales(master)
+    detail = match_credits_to_sales(raw)
     st.dataframe(
         detail[["transaction_date", "description", "type", "amount", "status", "source"]],
         hide_index=True,

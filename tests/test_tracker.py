@@ -2,7 +2,7 @@ import io
 from pathlib import Path
 
 from tracker.importers import read_amazon_csv
-from tracker.master import add_to_master, load_master
+from tracker.master import add_to_master, load_raw
 from tracker.spending import match_credits_to_sales, spending_by_year
 
 SAMPLE = Path(__file__).resolve().parent.parent / "sample_data" / "amazon_sample.csv"
@@ -65,12 +65,13 @@ def test_spending_split_by_year():
 
 
 def test_master_skips_duplicates_but_keeps_identical_purchases(tmp_path):
+    raw = tmp_path / "raw.csv"
     master = tmp_path / "master.csv"
     rows = csv(
         "10/25/2026,10/26/2026,Amazon.com*A,Shopping,Sale,-4.19,\n"
         "10/25/2026,10/26/2026,Amazon.com*A,Shopping,Sale,-4.19,\n"
     )
-    assert add_to_master(rows, master) == (2, 0)
-    assert add_to_master(rows, master) == (0, 2)
-    assert len(load_master(master)) == 2
-    assert spending_by_year(load_master(master))["spent"].tolist() == [8.38]
+    assert add_to_master(rows, raw, master) == (2, 0)
+    assert add_to_master(rows, raw, master) == (0, 2)
+    assert len(load_raw(raw, master)) == 2
+    assert spending_by_year(load_raw(raw, master))["spent"].tolist() == [8.38]

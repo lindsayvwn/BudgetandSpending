@@ -20,10 +20,37 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Your browser opens the app. In the sidebar pick the card, choose the statement
-CSV and click **Add to master file**. Every transaction is saved to
-`data/master_transactions.csv`. Uploading the same statement twice (or two
-statements that overlap) won't double-count anything.
+Your browser opens the app. In the sidebar pick the company, choose the
+statement CSV and click **Add to master file**. Uploading the same statement
+twice (or two statements that overlap) won't double-count anything.
+
+## The data files
+
+Both live in the `data/` folder:
+
+* `master_transactions.csv` is your spending sheet, with the columns
+  **Date, Date Character, Company, Spent, Remuneration, Category, Merchant,
+  Notes**. It lists purchases that count as spending (payments, and purchases
+  cancelled by a matching payment or return, are left out).
+* `raw_transactions.csv` keeps every row exactly as it came from each
+  statement, plus your category and note edits.
+
+The master file is rebuilt from the raw file after every upload or save, so
+change categories and notes in the app's **Master spending sheet** table
+rather than editing the CSV in Excel.
+
+| Column | Filled from |
+|---|---|
+| Date | Transaction Date |
+| Date Character | Year and month of the Date, like `2024 January` |
+| Company | The company picked when uploading |
+| Spent | Amount |
+| Remuneration | Blank for now |
+| Category | The statement's Category, unless you pick another in the app |
+| Merchant | Blank for now |
+| Notes | Whatever you type in the app |
+
+The extra categories you can choose live in `tracker/categories.py`.
 
 The `data/` folder is in `.gitignore`, so your transactions never get committed.
 

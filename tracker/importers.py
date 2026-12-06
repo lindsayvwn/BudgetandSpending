@@ -1,6 +1,6 @@
-"""Read a card's CSV export and convert it to the master-file layout.
+"""Read a card's CSV export and convert it to one shared layout.
 
-Every importer returns a DataFrame with the columns in MASTER_COLUMNS.
+Every importer returns a DataFrame with the columns in RAW_COLUMNS.
 Amounts keep the card's sign convention: purchases are negative, credits
 (payments and returns) are positive.
 """
@@ -12,7 +12,7 @@ from typing import IO
 
 import pandas as pd
 
-MASTER_COLUMNS = [
+RAW_COLUMNS = [
     "id",
     "source",
     "transaction_date",
@@ -34,7 +34,7 @@ AMAZON_COLUMNS = {
     "Memo": "memo",
 }
 
-AMAZON_SOURCE = "Amazon card"
+AMAZON_SOURCE = "Amazon"  # also fills the Company column
 
 
 def _make_ids(df: pd.DataFrame) -> pd.Series:
@@ -68,10 +68,10 @@ def read_amazon_csv(file: str | IO) -> pd.DataFrame:
     df["amount"] = pd.to_numeric(df["amount"].str.replace(",", "").str.replace("$", ""))
     df["source"] = AMAZON_SOURCE
     df["id"] = _make_ids(df)
-    return df[MASTER_COLUMNS]
+    return df[RAW_COLUMNS]
 
 
-# Card name shown in the app -> reader. Add new cards here as they come.
+# Company name shown in the app -> reader. Add new cards here as they come.
 IMPORTERS = {
     AMAZON_SOURCE: read_amazon_csv,
 }
