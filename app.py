@@ -9,7 +9,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from tracker.categories import PRESET_CATEGORIES
+from tracker.categories import standard_categories
 from tracker.companies import DETECT, LAYOUTS, add_company, companies_path, load_companies, read_statement
 from tracker.master import (
     DEFAULT_MASTER_PATH,
@@ -21,7 +21,7 @@ from tracker.master import (
 )
 from tracker.detect import refresh_subscriptions
 from tracker.merchants_tab import show_merchants_tab
-from tracker.rules import default_rules_path, load_categories, load_merchants, load_rules
+from tracker.rules import default_rules_path, load_categories, load_hidden_categories, load_merchants, load_rules
 from tracker.rules_tab import show_rules_tab
 try:
     from tracker.grid import show_grid
@@ -162,7 +162,7 @@ with spending_tab:
     rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
     master["Rule"] = master["Rule"].map(lambda rid: rule_names.get(rid, ""))
     category_choices = sorted(
-        (set(PRESET_CATEGORIES) | set(load_categories(RULES_PATH)) | set(master["Category"].dropna())
+        (set(standard_categories(load_hidden_categories(RULES_PATH))) | set(load_categories(RULES_PATH)) | set(master["Category"].dropna())
          | {r["category"] for r in rules}) - {""},
         key=str.lower,
     )

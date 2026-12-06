@@ -248,3 +248,21 @@ def test_filter_and_merge_filtered_edits():
     a2 = {**a, "notes": "family plan"}
     d = clean_rule({"id": "d", "pattern": "Max", "category": "Subscription"})
     assert merge_filtered(rules, shown, [a2, d]) == [a2, b, d]
+
+
+def test_categories_in_use_cannot_be_removed_and_standard_ones_can_be_hidden(tmp_path):
+    from tracker.categories import category_users, standard_categories
+    from tracker.rules import load_hidden_categories, save_hidden_categories
+
+    rules = [{"name": "Hulu", "pattern": "HULU", "category": "Subscription"}]
+    merchants = [{"name": "CHEWY", "pattern": "CHEWY", "category": "Nala"}]
+    assert category_users("nala", rules, merchants) == ["merchant CHEWY"]
+    assert category_users("Subscription", rules, merchants) == ["rule Hulu"]
+    assert category_users("Gas", rules, merchants) == []
+
+    rules_p = tmp_path / "rules.json"
+    save_rules(rules, rules_p)
+    save_hidden_categories(rules_p, ["Gas"])
+    save_rules(rules, rules_p)  # saving rules keeps the hidden list
+    assert load_hidden_categories(rules_p) == ["Gas"]
+    assert standard_categories(load_hidden_categories(rules_p)) == ["Paycheck", "Subscription", "Utilities"]

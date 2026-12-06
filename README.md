@@ -56,7 +56,12 @@ rather than editing the CSV in Excel.
 | Balance | Blank | Balance |
 | Classification | Blank | Classification |
 
-The extra categories you can choose live in `tracker/categories.py`.
+The standard categories (Gas, Paycheck, Subscription, Utilities) live in
+`tracker/categories.py`. On the Spending Rules tab, **Your categories** lists
+them with the ones you added. Any of them can be removed, but only when no rule
+and no merchant's Default Category uses it. The list says which rule or merchant
+is using it. A removed standard category is saved in `rules.json` (so it stays
+off GitHub), and typing its name in Add category brings it back.
 
 `data/rules.json` also holds your merchant names, and `data/companies.json`
 holds the companies you added in the sidebar.

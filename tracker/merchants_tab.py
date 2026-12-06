@@ -21,9 +21,10 @@ from .merchants import (
     merchants_in_category,
     needs_merchant,
 )
-from .categories import PRESET_CATEGORIES
+from .categories import standard_categories
 from .rules import (
     load_categories,
+    load_hidden_categories,
     load_merchants,
     load_not_merchants,
     load_rules,
@@ -123,7 +124,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
 
     merchants = [clean_merchant(m) for m in load_merchants(rules_path)]
     category_choices = sorted(
-        (set(PRESET_CATEGORIES) | set(load_categories(rules_path)) | {r["category"] for r in load_rules(rules_path)}
+        (set(standard_categories(load_hidden_categories(rules_path))) | set(load_categories(rules_path)) | {r["category"] for r in load_rules(rules_path)}
          | {m["category"] for m in merchants} | set(raw["category"].fillna("").astype(str))) - {""},
         key=str.lower,
     )
