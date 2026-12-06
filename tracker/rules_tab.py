@@ -10,7 +10,9 @@ import streamlit as st
 
 from .categories import PRESET_CATEGORIES
 from .detect import describe, update_rules_from_data
-from .master import build_master, rebuild_master
+from .master import build_master, master_rows, rebuild_master
+from .checks import rule_overlaps
+from .merchants import canonical_name, known_names, merchant_clashes
 from .rules import (
     MATCH_TYPES,
     STATUSES,
@@ -180,6 +182,9 @@ def _save_and_reload(
         }
     else:
         st.session_state.pop("rules_undo", None)
+    # Use the Merchants tab's spelling, so "amazon" in a rule and "Amazon" there are one merchant.
+    names = known_names(load_merchants(rules_path), [])
+    rules = [{**r, "merchant": canonical_name(r.get("merchant"), names)} if r.get("merchant") else r for r in rules]
     save_rules(rules, rules_path, rejected, categories)
     rebuild_master(rules_path=rules_path)
     _bump("rules_editor_version")
@@ -318,7 +323,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         categories |= set(master["Category"].dropna())
     categories = sorted(categories - {""}, key=str.lower)
 
-    _show_rule_builder(master, rules, rules_path, categories, companies)
+    _show_rule_builder(master, rules, rules_path, categories, companies, raw)
 
     st.markdown("##### Your rules")
     details = st.toggle("Show subscription details", help="Status, Start, End, prices, how often and Auto-track")
@@ -374,7 +379,9 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
             ),
             "Category": st.column_config.SelectboxColumn("Set Category to", options=categories, required=True),
             "Merchant": st.column_config.TextColumn(
-                "Set Merchant to", help="Optional. Fills the Merchant column, like ACME Corp"
+                "Set Merchant to",
+                help="Optional. Fills the Merchant column, like ACME Corp. Also listed on the Merchants tab, "
+                "where you can rename it.",
             ),
             "Status": st.column_config.SelectboxColumn(options=STATUSES, default="Active", required=True),
             "Start": st.column_config.DateColumn(format="M/D/YYYY", help="Only match on or after this date"),
@@ -400,6 +407,41 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         key=f"rules_editor_{version}_{'details' if details else 'basic'}_{hash((search, tuple(pick_cats), tuple(pick_status)))}",
     )
     st.caption("Changes save automatically as soon as you finish editing a cell. Use Undo above to take one back.")
+    if master is not None:
+        clashes = merchant_clashes(master_rows(raw), rules, load_merchants(rules_path))
+        if len(clashes):
+            st.warning(
+                f"{len(clashes)} rule(s) set a different merchant than the Merchants tab would for the same rows "
+                "(the rule wins): "
+                + "; ".join(f"{c['Rule']} sets {c['Rule sets']}, Merchants tab says {c['Merchants tab says']}"
+                            for _, c in clashes.iterrows())
+            )
+        overlaps = rule_overlaps(master_rows(raw), rules)
+        if len(overlaps):
+            differ = int((~overlaps["Same result"].astype(bool)).sum())
+            if differ:
+                st.warning(
+                    f"{differ} pair(s) of rules catch the same transactions but set different things. "
+                    "Only one rule is used per transaction. See *Rules that overlap* below."
+                )
+            with st.expander(f"Rules that overlap ({len(overlaps)})", expanded=False):
+                st.caption(
+                    "When two rules match the same transaction, only one is used: rules with an amount limit "
+                    "first, then rules on the Description, then rules on Classification alone. Within each group, "
+                    "the rule higher in the table wins. An overlap with the same result is harmless; otherwise "
+                    "make one rule more specific (an amount, a company or longer text) or delete it."
+                )
+                st.dataframe(
+                    overlaps,
+                    hide_index=True,
+                    width="stretch",
+                    column_config={
+                        "Used": st.column_config.TextColumn("Rule used"),
+                        "Also matches": st.column_config.TextColumn("Rule ignored for these rows"),
+                        "Example": st.column_config.TextColumn("Example description", width="large"),
+                        "Same result": st.column_config.CheckboxColumn(help="Both set the same Category and Merchant"),
+                    },
+                )
     new_rules = merge_filtered(rules, shown, _rules_from_table(edited, shown))
     if new_rules != rules:
         kept = {r["id"] for r in new_rules}
@@ -487,7 +529,12 @@ def _pick_description() -> None:
 
 
 def _show_rule_builder(
-    master: pd.DataFrame | None, rules: list[dict], rules_path: Path, categories: list[str], companies: list[str]
+    master: pd.DataFrame | None,
+    rules: list[dict],
+    rules_path: Path,
+    categories: list[str],
+    companies: list[str],
+    raw: pd.DataFrame | None = None,
 ) -> None:
     """A step-by-step form for one new rule, with a preview of what it matches."""
     with st.container(border=True):
@@ -561,6 +608,15 @@ def _show_rule_builder(
             rows["amount"] = rows["Outgoing"].fillna(rows["Incoming"])
             hits = master[match_rules(rows, [{**rule, "category": rule["category"] or "x"}]) != ""]
             st.caption(f"This rule matches **{len(hits)}** transaction(s) on the master sheet.")
+            if raw is not None and len(hits):
+                probe = {**rule, "category": rule["category"] or "x"}
+                for _, o in rule_overlaps(master_rows(raw), [probe] + rules, only=rule["id"]).iterrows():
+                    other = o["Also matches"] if o["Used"] == _label(probe) else o["Used"]
+                    st.warning(
+                        f"The rule **{other}** already matches {o['Rows']} of these, like *{o['Example']}*. "
+                        f"Only one rule is used per transaction: **{o['Used']}** would win. "
+                        "Make the text more specific, or change or delete the other rule."
+                    )
             if len(hits):
                 st.dataframe(
                     hits[["Date", "Company", "Description", "Outgoing", "Incoming", "Category", "Merchant"]].head(50),
@@ -581,6 +637,10 @@ def _show_rule_builder(
                 st.session_state.pop(key, None)
             # New rules go first, so they win over older ones that match the same rows.
             _save_and_reload([rule] + rules, rules_path, f"Added the rule {rule['name']}.")
+
+
+def _label(rule: dict) -> str:
+    return rule["name"] or rule["pattern"]
 
 
 def _show_review(rules: list[dict], rules_path: Path, rejected: list[str]) -> None:

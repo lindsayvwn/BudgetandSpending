@@ -14,7 +14,9 @@ Stored in data/rules.json next to your rules, so they stay off GitHub:
 * "not_merchants": ["check", "transfer from"] — description patterns that
   are not a business (checks, transfers), so they aren't listed as needing one.
 
-A spending rule's own "Set Merchant to" wins over these mappings.
+A spending rule's own "Set Merchant to" wins over these mappings. Merchant
+names are kept in capitals ("Exxon" is saved as EXXON), so the same business
+is always spelled one way.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import re
 import pandas as pd
 
 from .text import merchant_pattern
-from .rules import PATTERN_SEPARATOR, join_patterns, match_rules
+from .rules import PATTERN_SEPARATOR, clean_rule, join_patterns, match_rules, rule_field
 
 # Words banks put in front of the real name.
 _BANK_PREFIXES = [
@@ -53,7 +55,7 @@ _NOT_MERCHANT_WORDS = {"CHECK", "TRANSFER", "TRANSFER FROM", "TRANSFER TO", "ATM
 
 
 def clean_merchant(item: dict) -> dict:
-    name = str(item.get("name") or "").strip()
+    name = str(item.get("name") or "").strip().upper()  # kept in capitals, like EXXON
     pattern = join_patterns(str(item.get("pattern") or "").split(PATTERN_SEPARATOR))
     return {"name": name, "pattern": pattern}
 
@@ -81,16 +83,16 @@ def merchant_key(description: str) -> str:
 
 
 def suggest_name(key: str) -> str:
-    """A first guess at a merchant name, like "VZWRLSS" -> "Verizon" or "TEKsystems, Inc." -> "Teksystems"."""
+    """A first guess at a merchant name, like "VZWRLSS" -> "VERIZON" or "TEKsystems, Inc." -> "TEKSYSTEMS"."""
     text = strip_bank_prefix(key)
     upper = text.upper()
     for short, name in _ALIASES.items():
         if upper.startswith(short):
-            return name
+            return name.upper()
     words = [w.strip(",.-*") for w in text.split() if any(ch.isalnum() for ch in w)]
     words = [w for w in words if w.upper() not in {"INC", "LLC", "CO", "CORP", "PAYMENT", "PMT", "BILL", "ACH"}][:2]
-    name = " ".join(words).title()
-    return re.sub(r"\.(Com|Net|Org)\b", "", name) or key
+    name = " ".join(words).upper()
+    return re.sub(r"\.(COM|NET|ORG)\b", "", name) or key.upper()
 
 
 def looks_like_not_a_merchant(key: str) -> bool:
@@ -134,3 +136,124 @@ def add_mapping(merchants: list[dict], name: str, pattern: str) -> list[dict]:
                 m["pattern"] = join_patterns(existing + [pattern])
             return merchants
     return merchants + [clean_merchant({"name": name, "pattern": pattern})]
+
+
+# --- Keeping the Merchants tab and the rules' "Set Merchant to" in step -------
+
+MERCHANTS_TAB = "Merchants tab"
+
+
+def known_names(merchants: list[dict], rules: list[dict]) -> list[str]:
+    """Every merchant name in use, from the Merchants tab and from rules, first spelling wins."""
+    seen: dict[str, str] = {}
+    for name in [m["name"] for m in merchants] + [r.get("merchant") or "" for r in rules]:
+        name = str(name).strip()
+        if name and name.casefold() not in seen:
+            seen[name.casefold()] = name
+    return list(seen.values())
+
+
+def canonical_name(name: str, names: list[str]) -> str:
+    """Use the existing spelling of a merchant name, so "amazon" and "Amazon" don't become two merchants."""
+    name = str(name or "").strip().upper()
+    for existing in names:
+        if existing.casefold() == name.casefold():
+            return existing
+    return name
+
+
+def merchant_table(merchants: list[dict], rules: list[dict]) -> list[dict]:
+    """One row per merchant mapping plus one per rule that sets a merchant, A to Z by name.
+
+    key is "m:<index>" for a Merchants-tab mapping and "r:<rule id>" for a rule.
+    """
+    rows = [
+        {"key": f"m:{i}", "name": m["name"], "pattern": m["pattern"], "set_by": MERCHANTS_TAB}
+        for i, m in enumerate(clean_merchant(m) for m in merchants)
+    ]
+    for r in (clean_rule(r) for r in rules):
+        if r["merchant"]:
+            pattern = r["pattern"] or (f"Classification {r['classification']}" if r["classification"] else "")
+            rows.append({"key": f"r:{r['id']}", "name": r["merchant"], "pattern": pattern,
+                         "set_by": f"Rule: {r['name'] or r['pattern']}"})
+    return sorted(rows, key=lambda x: (x["name"].casefold(), x["set_by"] != MERCHANTS_TAB, x["pattern"].casefold()))
+
+
+def filter_merchant_table(rows: list[dict], text: str) -> list[dict]:
+    text = text.strip().casefold()
+    return [r for r in rows if not text or text in f"{r['name']} {r['pattern']} {r['set_by']}".casefold()]
+
+
+def apply_merchant_edits(
+    merchants: list[dict], rules: list[dict], shown: list[dict], edited: list[dict]
+) -> tuple[list[dict], list[dict], list[str]]:
+    """Apply edits from the Your merchants table to both the mappings and the rules.
+
+    `shown` is the rows that were in the (maybe filtered) table and `edited` what came
+    back. A rule row sets that rule's "Set Merchant to"; deleting it clears the
+    merchant (the rule stays). A rule's text can only change on the Spending Rules
+    tab, so those edits are left out and their rule names returned.
+    Returns (merchants, rules, rules whose text edit was ignored).
+    """
+    merchants = [clean_merchant(m) for m in merchants]
+    rules = [clean_rule(r) for r in rules]
+    names = known_names(merchants, rules)
+    shown_keys = {r["key"] for r in shown}
+    original = {r["key"]: r for r in shown}
+    by_key = {r["key"]: r for r in edited if r.get("key")}
+    ignored = []
+
+    new_merchants = []
+    for i, m in enumerate(merchants):
+        key = f"m:{i}"
+        if key not in shown_keys:
+            new_merchants.append(m)
+        elif key in by_key:
+            row = by_key[key]
+            name, pattern = str(row.get("name") or "").strip(), str(row.get("pattern") or "").strip()
+            if name and pattern:
+                new_merchants.append(clean_merchant({"name": canonical_name(name, names), "pattern": pattern}))
+
+    new_rules = []
+    for r in rules:
+        key = f"r:{r['id']}"
+        if key in shown_keys:
+            row = by_key.get(key)
+            name = canonical_name(row.get("name"), names) if row else ""
+            if row and str(row.get("pattern") or "").strip() != original[key]["pattern"]:
+                ignored.append(r["name"] or r["pattern"])
+            r = {**r, "merchant": name}
+        new_rules.append(r)
+
+    for row in edited:
+        if row.get("key"):
+            continue
+        name, pattern = str(row.get("name") or "").strip(), str(row.get("pattern") or "").strip()
+        if name and pattern:
+            new_merchants = add_mapping(new_merchants, canonical_name(name, names), pattern)
+    return new_merchants, new_rules, ignored
+
+
+def merchant_clashes(rows: pd.DataFrame, rules: list[dict], merchants: list[dict]) -> pd.DataFrame:
+    """Rows where a rule's "Set Merchant to" and a Merchants-tab mapping name different merchants.
+
+    The rule wins on the master sheet; this lists them so you can make the two agree.
+    """
+    columns = ["Rule", "Rule sets", "Merchants tab says", "Rows"]
+    if rows.empty:
+        return pd.DataFrame(columns=columns)
+    rules = [clean_rule(r) for r in rules]
+    from_rule = rule_field(rows, rules, "merchant")
+    mapped = merchant_names(rows, merchants)
+    clash = (from_rule != "") & (mapped != "") & (from_rule.str.casefold() != mapped.str.casefold())
+    if not clash.any():
+        return pd.DataFrame(columns=columns)
+    names = {r["id"]: r["name"] or r["pattern"] for r in rules}
+    table = pd.DataFrame(
+        {
+            "Rule": match_rules(rows, rules)[clash].map(names),
+            "Rule sets": from_rule[clash],
+            "Merchants tab says": mapped[clash],
+        }
+    )
+    return table.groupby(columns[:3]).size().reset_index(name="Rows").sort_values("Rows", ascending=False)

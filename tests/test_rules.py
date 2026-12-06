@@ -187,7 +187,7 @@ def test_rule_sets_merchant_and_paycheck_goes_to_income(tmp_path):
     )
     add_to_master(read_bank_csv(io.StringIO(bank)), raw_p, master_p)
     m = pd.read_csv(master_p, keep_default_na=False).set_index("Description")
-    assert m.loc["DEPOSIT - ACH ACME PAYROLL 1234", "Merchant"] == "ACME Corp"
+    assert m.loc["DEPOSIT - ACH ACME PAYROLL 1234", "Merchant"] == "ACME CORP"
     assert m.loc["DEPOSIT - ACH ACME PAYROLL 1234", "Category"] == "Paycheck"
     assert m.loc["Transfer from Venmo", "Merchant"] == ""
     master = build_master(load_raw(raw_p, master_p), load_rules(rules_p))

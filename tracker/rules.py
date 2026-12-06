@@ -102,6 +102,7 @@ def clean_rule(rule: dict) -> dict:
     for key in ("id", "name", "pattern", "company", "classification", "category", "merchant", "notes", "detected_key", "frequency"):
         value = out[key]
         out[key] = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
+    out["merchant"] = out["merchant"].upper()  # merchant names are kept in capitals, like EXXON
     if not out["id"]:
         out["id"] = new_id()
     if not out["name"]:
@@ -182,7 +183,7 @@ def save_merchants(path: Path, merchants: list[dict] | None = None, not_merchant
     data.setdefault("version", 2)
     if merchants is not None:
         data["merchants"] = [
-            {"name": str(m.get("name", "")).strip(), "pattern": str(m.get("pattern", "")).strip()}
+            {"name": str(m.get("name", "")).strip().upper(), "pattern": str(m.get("pattern", "")).strip()}
             for m in merchants
             if str(m.get("name", "")).strip() and str(m.get("pattern", "")).strip()
         ]

@@ -7,9 +7,20 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from .master import build_master, rebuild_master
-from .merchants import add_mapping, clean_merchant, merchant_names, needs_merchant
-from .rules import load_merchants, load_not_merchants, load_rules, save_merchants
+from .master import build_master, master_rows, rebuild_master
+from .checks import merchant_overlaps, merge_names, similar_names
+from .merchants import (
+    MERCHANTS_TAB,
+    add_mapping,
+    apply_merchant_edits,
+    clean_merchant,
+    filter_merchant_table,
+    merchant_clashes,
+    merchant_names,
+    merchant_table,
+    needs_merchant,
+)
+from .rules import load_merchants, load_not_merchants, load_rules, match_rules, save_merchants, save_rules
 
 ACTIONS = ["", "Save merchant", "Not a merchant"]
 MAX_GROUPS = 150
@@ -19,15 +30,19 @@ def _bump(name: str) -> None:
     st.session_state[name] = st.session_state.get(name, 0) + 1
 
 
-def _save(rules_path: Path, message: str, merchants=None, not_merchants=None, undoable: bool = True) -> None:
+def _save(rules_path: Path, message: str, merchants=None, not_merchants=None, undoable: bool = True,
+          rules=None) -> None:
     if undoable:
         st.session_state["merchants_undo"] = {
             "what": message,
             "merchants": load_merchants(rules_path),
             "not_merchants": load_not_merchants(rules_path),
+            "rules": load_rules(rules_path),
         }
     else:
         st.session_state.pop("merchants_undo", None)
+    if rules is not None:
+        save_rules(rules, rules_path)
     save_merchants(rules_path, merchants, not_merchants)
     rebuild_master(rules_path=rules_path)
     st.session_state["merchants_message"] = message
@@ -35,8 +50,19 @@ def _save(rules_path: Path, message: str, merchants=None, not_merchants=None, un
     st.rerun()
 
 
-def _as_rows(master: pd.DataFrame) -> pd.DataFrame:
-    return master.rename(columns={"Description": "description", "Company": "source", "Date": "transaction_date"})
+def counts_by_key(raw_rows: pd.DataFrame, merchants: list[dict], rules: list[dict]) -> dict[str, int]:
+    """Rows named by each rule ("r:<id>") and by each Merchants-tab name."""
+    counts: dict[str, int] = {}
+    if not len(raw_rows):
+        return counts
+    names = merchant_names(raw_rows, merchants)
+    matched = match_rules(raw_rows, rules)
+    from_rule = {r["id"]: r.get("merchant") for r in rules}
+    for rid, name in zip(matched, names):
+        key = f"r:{rid}" if rid and from_rule.get(rid) else name
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 HOW = """
@@ -54,7 +80,11 @@ bank account a row came from.)
    so one entry covers more rows. Upper and lower case don't matter.
 3. Saving a name that already exists adds the pattern to it, so `AMAZON | Amazon.com` both become
    Amazon. You can also edit **Your merchants** directly; separate several patterns with `|`.
-4. **Your merchants** and **Not a merchant** save as soon as you change them. Undo takes back the last change. A spending rule's
+4. **Your merchants** lists names from this tab and from spending rules' *Set Merchant to*, A to Z,
+   with a filter box. Renaming a rule's merchant here changes the rule too.
+5. Merchant names are kept in capitals, so "Exxon" is saved as EXXON. A name that looks like a
+   misspelling of another (EXON next to EXXON) gets a warning and a **Merge** button.
+6. **Your merchants** and **Not a merchant** save as soon as you change them. Undo takes back the last change. A spending rule's
    *Set Merchant to* wins over this list.
 """
 
@@ -68,7 +98,8 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         cols[0].success(message)
         undo = st.session_state.get("merchants_undo")
         if undo and cols[1].button("Undo", key="merchants_undo_button"):
-            _save(rules_path, f"Undid: {undo['what']}", undo["merchants"], undo["not_merchants"], undoable=False)
+            _save(rules_path, f"Undid: {undo['what']}", undo["merchants"], undo["not_merchants"], undoable=False,
+                  rules=undo.get("rules"))
 
     with st.expander("How it works", expanded=False):
         st.markdown(HOW)
@@ -169,37 +200,93 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                 _save(rules_path, ". ".join(parts) + ".", new_merchants, new_not)
 
     # --- Your merchants ---------------------------------------------------
-    st.markdown(f"##### Your merchants ({len(merchants)})")
-    counts = {}
-    if merchants:
-        names = merchant_names(_as_rows(master), merchants)
-        counts = names[names != ""].value_counts().to_dict()
+    rules = load_rules(rules_path)
+    every = merchant_table(merchants, rules)
+    st.markdown(f"##### Your merchants ({len({r['name'].casefold() for r in every})})")
+    st.caption(
+        "Merchant names from this tab and from spending rules' *Set Merchant to*, A to Z. "
+        "Change a name in either place and it changes here too. Rows set by a rule: rename the merchant here, "
+        "or delete the row to clear the rule's merchant (the rule stays). Change a rule's text on the Spending Rules tab."
+    )
+    raw_rows = master_rows(raw)
+    clashes = merchant_clashes(raw_rows, rules, merchants)
+    if len(clashes):
+        st.warning(
+            "These rules set a different merchant than this tab would. The rule wins on the master sheet. "
+            "Rename one so they agree."
+        )
+        st.dataframe(clashes, hide_index=True, width="stretch")
+    counts = counts_by_key(raw_rows, merchants, rules)
+    rule_merchant = {f"r:{r['id']}": r["merchant"] for r in rules}
+    name_rows: dict[str, int] = {}
+    for key, n in counts.items():
+        name = rule_merchant.get(key, key)
+        name_rows[name] = name_rows.get(name, 0) + n
+    for odd, meant in similar_names([r["name"] for r in every], name_rows):
+        cols = st.columns([5, 2])
+        cols[0].warning(f"**{odd}** looks like a misspelling of **{meant}**.")
+        if cols[1].button(f"Merge {odd} into {meant}", key=f"merge_{odd}_{meant}"):
+            new_m, new_r = merge_names(merchants, rules, odd, meant)
+            _save(rules_path, f"Merged {odd} into {meant}.", new_m, None, rules=new_r)
+    overlaps = merchant_overlaps(raw_rows, merchants)
+    if len(overlaps):
+        with st.expander(f"Merchant entries that overlap ({len(overlaps)})", expanded=True):
+            st.caption(
+                "These entries both match the same transactions, so only the first one is used. "
+                "Make one pattern more specific, or merge them into one merchant."
+            )
+            st.dataframe(overlaps, hide_index=True, width="stretch", column_config={
+                "Used": st.column_config.TextColumn("Merchant used"),
+                "Also matches": st.column_config.TextColumn("Ignored for these rows"),
+                "Example": st.column_config.TextColumn("Example description", width="large"),
+            })
+    search = st.text_input("Filter merchants", placeholder="Search name, text or rule", key="merchants_filter")
+    shown = filter_merchant_table(every, search)
+    if len(shown) != len(every):
+        st.caption(f"Showing {len(shown)} of {len(every)}. Clear the filter to see them all.")
     mine = pd.DataFrame(
-        [{"Merchant": m["name"], "Pattern": m["pattern"], "Rows": counts.get(m["name"], 0)} for m in merchants],
-        columns=["Merchant", "Pattern", "Rows"],
+        [
+            {
+                "key": r["key"],
+                "Merchant": r["name"],
+                "Pattern": r["pattern"],
+                "Set by": r["set_by"],
+                "Rows": counts.get(r["key"], 0) if r["set_by"] != MERCHANTS_TAB else counts.get(r["name"], 0),
+            }
+            for r in shown
+        ],
+        columns=["key", "Merchant", "Pattern", "Set by", "Rows"],
     )
     edited_mine = st.data_editor(
         mine,
         hide_index=True,
         width="stretch",
         num_rows="dynamic",
-        disabled=["Rows"],
+        column_order=["Merchant", "Pattern", "Set by", "Rows"],
+        disabled=["Set by", "Rows"],
         column_config={
             "Merchant": st.column_config.TextColumn("Merchant name", required=True),
             "Pattern": st.column_config.TextColumn(
                 "Description contains", help="Separate several with |, like AMAZON | AMZN", required=True
             ),
-            "Rows": st.column_config.NumberColumn("Rows", help="Transactions this merchant names"),
+            "Set by": st.column_config.TextColumn(help="This tab, or the spending rule that sets this merchant"),
+            "Rows": st.column_config.NumberColumn("Rows", help="Transactions this row names"),
         },
-        key=f"my_merchants_{version}",
+        key=f"my_merchants_{version}_{search}",
     )
-    new_list = [
-        clean_merchant({"name": r["Merchant"], "pattern": r["Pattern"]})
+    edited_rows = [
+        {
+            "key": "" if pd.isna(r["key"]) else str(r["key"]),
+            "name": "" if pd.isna(r["Merchant"]) else str(r["Merchant"]),
+            "pattern": "" if pd.isna(r["Pattern"]) else str(r["Pattern"]),
+        }
         for _, r in edited_mine.iterrows()
-        if isinstance(r["Merchant"], str) and r["Merchant"].strip() and isinstance(r["Pattern"], str) and r["Pattern"].strip()
     ]
-    if new_list != [m for m in merchants if m["name"] and m["pattern"]]:
-        _save(rules_path, "Merchants saved.", new_list, None)
+    new_list, new_rules, ignored = apply_merchant_edits(merchants, rules, shown, edited_rows)
+    if ignored:
+        st.warning("A rule's text can only be changed on the Spending Rules tab: " + ", ".join(ignored) + ".")
+    if new_list != [m for m in merchants if m["name"] and m["pattern"]] or new_rules != rules:
+        _save(rules_path, "Merchants saved.", new_list, None, rules=new_rules if new_rules != rules else None)
 
     # --- Not a merchant ---------------------------------------------------
     with st.expander(f"Not a merchant ({len(not_merchants)})"):
