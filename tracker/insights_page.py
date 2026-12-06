@@ -14,6 +14,7 @@ from .insights import (
     cash_flow,
     in_year,
     is_rent,
+    is_school,
     left_out_payments,
     load_not_spending,
     not_spending_rows,
@@ -377,7 +378,8 @@ def _paycheck_view(pay_all: pd.DataFrame, spend_all: pd.DataFrame, year: int | N
 
 # --- Page -------------------------------------------------------------------
 
-def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_spending: list[str]) -> None:
+def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_spending: list[str],
+                   no_school: bool = False) -> None:
     """Say what isn't counted, so the totals can be checked against the Data page."""
     bits = ["Only money going out is counted; refunds and other money coming in don't lower spending."]
     skipped = in_year(not_spending_rows(master, not_spending), year)
@@ -393,6 +395,11 @@ def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_sp
         rent = in_year(spending_rows(master), year)
         rent = rent[is_rent(rent)]
         bits.append(f"Rent left out: {_usd(float(rent['spent'].sum()))}." if len(rent) else "No rent found to leave out.")
+    if no_school:
+        school = in_year(spending_rows(master, not_spending=not_spending), year)
+        school = school[is_school(school)]
+        bits.append(f"Carnegie Mellon left out: {_usd(float(school['spent'].sum()), cents=True)} "
+                    f"({len(school)} purchase(s))." if len(school) else "No Carnegie Mellon purchases found to leave out.")
     st.caption(" ".join(bits))
 
 
@@ -429,7 +436,8 @@ def show_insights(master: pd.DataFrame) -> None:
     path = settings_path(DATA_DIR)
     not_spending = load_not_spending(path)
 
-    view_col, range_col, year_col, rent_col = st.columns([2, 2, 1.2, 1.4], vertical_alignment="center")
+    view_col, range_col, year_col, rent_col, school_col = st.columns([1.8, 1.8, 1.1, 1.3, 1.9],
+                                                                     vertical_alignment="center")
     view = view_col.segmented_control("Insights", ["Spending", "Paychecks"], default="Spending",
                                       key="ins_view", label_visibility="collapsed") or "Spending"
     scope = range_col.segmented_control("Time", [ALL_TIME, "By Year"], default=ALL_TIME,
@@ -439,8 +447,10 @@ def show_insights(master: pd.DataFrame) -> None:
         year = year_col.selectbox("Year", years, key="ins_year", label_visibility="collapsed")
     no_rent = rent_col.toggle("Exclude rent", key="ins_no_rent",
                               help="Leave out every row whose Category is Rent, so you see what you control.")
-    spend_all = spending_rows(master, exclude_rent=no_rent, not_spending=not_spending)
-    _left_out_note(master, year, no_rent, not_spending)
+    no_school = school_col.toggle("Exclude Carnegie Mellon", key="ins_no_school",
+                                  help="Leave out Carnegie Mellon purchases (school, reimbursed later).")
+    spend_all = spending_rows(master, exclude_rent=no_rent, not_spending=not_spending, exclude_school=no_school)
+    _left_out_note(master, year, no_rent, not_spending, no_school)
     _not_spending_editor(master, not_spending, path)
 
     if view == "Paychecks":

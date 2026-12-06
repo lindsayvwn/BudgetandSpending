@@ -109,7 +109,10 @@ spending** on the Insights page (saved in `data/insights.json`): a row is left
 out when its Description contains an entry, or its Merchant or Category is
 one. It starts with FID BKG SVC LLC, and the note under the filters says what
 was left out and how much. Turn on
-**Exclude rent** to leave out every row with Category Rent. Paychecks are the
+**Exclude rent** to leave out every row with Category Rent, and **Exclude
+Carnegie Mellon** to leave out Carnegie Mellon purchases (school, reimbursed
+later; matched on Description or Merchant). The note says how much each one
+removed. Paychecks are the
 Income tab rows (Classification PAYCHECK or Category Paycheck).
 
 ## Rules & merchants

@@ -139,3 +139,13 @@ def test_not_spending_list(tmp_path):
     assert not ({"FID BKG SVC LLC", "Robinhood"} & set(s["Description"]))
     save_not_spending(path, [])
     assert load_not_spending(path) == []
+
+
+def test_exclude_school():
+    m = pd.concat([M, master([
+        ("2026-09-01", "Chase Freedom", "CARNEGIE MELLON UNIV", 800.0, None, "Education", "", "", ""),
+        ("2026-09-03", "Chase Freedom", "BOOKSTORE 12", 40.0, None, "Education", "Carnegie Mellon", "", ""),
+    ])])
+    with_school = spending_rows(m)["spent"].sum()
+    without = spending_rows(m, exclude_school=True)["spent"].sum()
+    assert with_school - without == 840
