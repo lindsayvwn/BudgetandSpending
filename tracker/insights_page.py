@@ -18,6 +18,8 @@ from .insights import (
     ignored_rows,
     load_ignored,
     save_ignored,
+    load_rent_share,
+    save_rent_share,
     left_out_payments,
     load_not_spending,
     not_spending_rows,
@@ -161,7 +163,7 @@ def _spending_cards(s: dict, year: int | None) -> None:
 
 def _over_time_chart(spend_all: pd.DataFrame, year: int | None) -> None:
     head, pick = st.columns([3, 2], vertical_alignment="bottom")
-    period = pick.segmented_control("View", ["Year", "Month"], default="Month" if year else "Year",
+    period = pick.segmented_control("View", ["Year", "Month"], default="Month",
                                     key="ins_period", label_visibility="collapsed") or "Year"
     if period == "Year":
         data = over_time(spend_all, "spent", "Year")
@@ -413,7 +415,7 @@ def _paycheck_view(pay_all: pd.DataFrame, spend_all: pd.DataFrame, year: int | N
 # --- Page -------------------------------------------------------------------
 
 def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_spending: list[str],
-                   no_school: bool = False, ignored=()) -> None:
+                   no_school: bool = False, ignored=(), rent_share: float = 1.0) -> None:
     """Say what isn't counted, so the totals can be checked against the Data page."""
     bits = ["Only money going out is counted; refunds and other money coming in don't lower spending."]
     mine = in_year(ignored_rows(master, ignored), year)
@@ -432,6 +434,12 @@ def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool, not_sp
         rent = in_year(spending_rows(master), year)
         rent = rent[is_rent(rent)]
         bits.append(f"Rent left out: {_usd(float(rent['spent'].sum()))}." if len(rent) else "No rent found to leave out.")
+    elif rent_share != 1.0:
+        rent = in_year(spending_rows(master, not_spending=not_spending, ignored=ignored), year)
+        rent = rent[is_rent(rent)]
+        if len(rent):
+            full = float(rent["spent"].sum())
+            bits.append(f"Rent counted at your {rent_share:.0%} share: {_usd(full * rent_share)} of {_usd(full)}.")
     if no_school:
         school = in_year(spending_rows(master, not_spending=not_spending), year)
         school = school[is_school(school)]
@@ -464,6 +472,18 @@ def _not_spending_editor(master: pd.DataFrame, items: list[str], path) -> None:
             st.dataframe(show.rename(columns={"item": "Left out by", "spent": "Amount"}), hide_index=True,
                          width="stretch", height=min(300, 38 + 35 * len(show)),
                          column_config={"Amount": st.column_config.NumberColumn(format="dollar")})
+
+
+def _rent_split_editor(share: float, path) -> None:
+    with st.expander(f"Rent split (you pay {share:.0%})"):
+        st.caption("You split rent, so only your share of each Rent row counts as spending. "
+                   "Turning on Exclude rent leaves rent out completely instead.")
+        pct = st.number_input("Your share of rent (%)", min_value=0, max_value=100, step=5,
+                              value=int(round(share * 100)), key="ins_rent_share")
+        if abs(pct / 100 - share) > 1e-9:
+            save_rent_share(path, pct / 100)
+            st.toast("Saved. Spending figures updated.")
+            st.rerun()
 
 
 def _ignore_editor(master: pd.DataFrame, year: int | None, candidates: pd.DataFrame, ignored: list[str]) -> None:
@@ -510,12 +530,15 @@ def show_insights(master: pd.DataFrame) -> None:
     if scope == "By Year" and years:
         year = year_col.selectbox("Year", years, key="ins_year", label_visibility="collapsed")
     no_rent = rent_col.toggle("Exclude rent", key="ins_no_rent",
-                              help="Leave out every row whose Category is Rent, so you see what you control.")
+                              help="Leave out every row whose Category is Rent, so you see what you control. "
+                                   "When off, rent counts at your share (set under Rent split).")
     no_school = school_col.toggle("Exclude Carnegie Mellon", key="ins_no_school",
                                   help="Leave out Carnegie Mellon purchases (school, reimbursed later).")
+    rent_share = load_rent_share(path)
     spend_all = spending_rows(master, exclude_rent=no_rent, not_spending=not_spending, exclude_school=no_school,
-                              ignored=ignored)
-    _left_out_note(master, year, no_rent, not_spending, no_school, ignored)
+                              ignored=ignored, rent_share=rent_share)
+    _left_out_note(master, year, no_rent, not_spending, no_school, ignored, rent_share)
+    _rent_split_editor(rent_share, path)
     _not_spending_editor(master, not_spending, path)
     _ignore_editor(master, year, spend_all, ignored)
 
