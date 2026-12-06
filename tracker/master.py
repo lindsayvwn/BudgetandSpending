@@ -25,6 +25,7 @@ import pandas as pd
 from .importers import BANK_SOURCE, RAW_COLUMNS
 from .rules import default_rules_path, load_rules, match_rules, rule_categories, rule_field
 from .spending import match_credits_to_sales
+from .transfers import transfer_labels
 
 # Card rows that make it onto the master sheet (see spending.py for the rules).
 _CARD_STATUSES_SHOWN = {"spend", "unmatched return"}
@@ -50,6 +51,8 @@ MASTER_COLUMNS = [
     # From the bank file, tacked on for now.
     "Balance",
     "Classification",
+    # Filled when the row is one side of a move between your own accounts (see transfers.py).
+    "Transfer",
 ]
 
 # Company names used by earlier versions of the app.
@@ -162,6 +165,7 @@ def _build_master(
             "Notes": rows["notes"].fillna(""),
             "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
             "Classification": rows["classification"].fillna(""),
+            "Transfer": transfer_labels(rows) if len(rows) else "",
         }
     )
     columns = list(MASTER_COLUMNS)

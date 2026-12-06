@@ -121,6 +121,46 @@ def read_bank_csv(file: str | IO) -> pd.DataFrame:
     return df[RAW_COLUMNS]
 
 
+def read_savings_csv(file: str | IO) -> pd.DataFrame:
+    """Read a bank export with one signed Amount column.
+
+    Expected columns: Date, Description, Type, Amount, Current balance, Status.
+    Amount is already negative for money out. The bank's Type (WITHDRAWAL,
+    INTEREST_EARNED, DIRECT_DEPOSIT) goes in Classification, like the other
+    bank file's Classification, and the row's own type stays blank so it is
+    treated as a bank row (every row kept) rather than a card Sale.
+    """
+    raw = pd.read_csv(file, dtype=str, keep_default_na=False)
+    raw.columns = [c.strip() for c in raw.columns]
+
+    missing = [c for c in ("Date", "Description", "Amount") if c not in raw.columns]
+    if missing:
+        raise ValueError(
+            "This doesn't look like a Date / Amount bank CSV. Missing column(s): " + ", ".join(missing)
+        )
+
+    def col(name: str) -> pd.Series:
+        return raw[name].astype(str).str.strip() if name in raw.columns else pd.Series("", index=raw.index)
+
+    date = pd.to_datetime(col("Date"), format="mixed").dt.date
+    df = pd.DataFrame(
+        {
+            "transaction_date": date,
+            "post_date": date,
+            "description": col("Description"),
+            "category": "",
+            "type": "",
+            "amount": _to_number(col("Amount")).round(2),
+            "memo": "",
+            "balance": col("Current balance").str.replace(",", "").str.replace("$", ""),
+            "classification": col("Type"),
+        }
+    )
+    df["source"] = BANK_SOURCE
+    df["id"] = _make_ids(df)
+    return df[RAW_COLUMNS]
+
+
 # Company name shown in the app -> reader. Add new cards and banks here as they come.
 IMPORTERS = {
     AMAZON_SOURCE: read_amazon_csv,
