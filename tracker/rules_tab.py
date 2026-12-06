@@ -9,12 +9,14 @@ import pandas as pd
 import streamlit as st
 
 from .categories import PRESET_CATEGORIES
+from .detect import describe
 from .master import build_master, rebuild_master
 from .rules import (
     MATCH_TYPES,
     STATUSES,
     clean_rule,
     current_price,
+    load_rejected,
     new_id,
     save_rules,
 )
@@ -41,11 +43,14 @@ def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
             "Current price": current_price(r),
             "Matches": counts.get(r["id"], 0),
             "Notes": r["notes"],
+            "Every": r["frequency"],
+            "Confirmed": r["confirmed"],
+            "Auto-track": r["track"],
         }
         for r in rules
     ]
-    columns = ["id", "Name", "Match", "Pattern", "Company", "Category", "Status",
-               "Start", "End", "Current price", "Matches", "Notes"]
+    columns = ["id", "Confirmed", "Name", "Match", "Pattern", "Company", "Category", "Status",
+               "Start", "End", "Current price", "Every", "Matches", "Auto-track", "Notes"]
     table = pd.DataFrame(rows, columns=columns)
     table["Start"] = table["Start"].astype(object)
     table["End"] = table["End"].astype(object)
@@ -86,6 +91,8 @@ def _rules_from_table(edited: pd.DataFrame, old: list[dict]) -> list[dict]:
                 "start": None if _blank(row.get("Start")) else row["Start"],
                 "end": None if _blank(row.get("End")) else row["End"],
                 "notes": row.get("Notes"),
+                "confirmed": True if _blank(row.get("Confirmed")) else bool(row["Confirmed"]),
+                "track": False if _blank(row.get("Auto-track")) else bool(row["Auto-track"]),
             }
         )
         # Giving a rule an end date that has passed retires it.
@@ -100,8 +107,10 @@ def _bump(name: str) -> None:
     st.session_state[name] = st.session_state.get(name, 0) + 1
 
 
-def _save_and_reload(rules: list[dict], rules_path: Path, message: str) -> None:
-    save_rules(rules, rules_path)
+def _save_and_reload(
+    rules: list[dict], rules_path: Path, message: str, rejected: list[str] | None = None
+) -> None:
+    save_rules(rules, rules_path, rejected)
     rebuild_master(rules_path=rules_path)
     st.session_state["rules_message"] = message
     st.rerun()
@@ -118,6 +127,9 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
     )
     if message := st.session_state.pop("rules_message", None):
         st.success(message)
+
+    rejected = load_rejected(rules_path)
+    _show_review(rules, rules_path, rejected)
 
     master = build_master(raw, rules, with_rule=True) if not raw.empty else None
     counts = master["Rule"][master["Rule"] != ""].value_counts().to_dict() if master is not None else {}
@@ -136,7 +148,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         width="stretch",
         num_rows="dynamic",
         column_order=[c for c in table.columns if c != "id"],
-        disabled=["Current price", "Matches"],
+        disabled=["Current price", "Matches", "Every"],
         column_config={
             "Name": st.column_config.TextColumn(help="A label for the rule, like Hulu"),
             "Match": st.column_config.SelectboxColumn(options=MATCH_TYPES, default="contains", required=True),
@@ -155,17 +167,41 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
             ),
             "Matches": st.column_config.NumberColumn(help="Transactions on the master sheet this rule sets"),
             "Notes": st.column_config.TextColumn(width="medium"),
+            "Every": st.column_config.TextColumn(help="How often a found subscription charges"),
+            "Confirmed": st.column_config.CheckboxColumn(
+                help="Unticked means the app found this subscription and it is waiting for you to check it",
+                default=True,
+            ),
+            "Auto-track": st.column_config.CheckboxColumn(
+                help="Let the app update this rule's prices, dates and status from new statements",
+                default=False,
+            ),
         },
         key=f"rules_editor_{version}",
     )
     st.caption("Add a rule in the empty last row. To delete one, tick the box at the left of its row and press Delete.")
     left, right = st.columns([1, 5])
     if left.button("Save rules", type="primary"):
+        new_rules = _rules_from_table(edited, rules)
+        kept = {r["id"] for r in new_rules}
+        # A found subscription you delete is remembered, so it isn't suggested again.
+        dropped = [r["detected_key"] for r in rules if r["id"] not in kept and r["detected_key"]]
         _bump("rules_editor_version")
-        _save_and_reload(_rules_from_table(edited, rules), rules_path, "Rules saved and applied.")
+        _save_and_reload(new_rules, rules_path, "Rules saved and applied.", rejected + dropped)
     if right.button("Undo unsaved changes"):
         _bump("rules_editor_version")
         st.rerun()
+
+    if rejected:
+        with st.expander(f"Subscriptions you said no to ({len(rejected)})"):
+            st.caption("These won't be suggested again. Allow one to have the app look for it next time it opens.")
+            for key in rejected:
+                company, _, merchant = key.partition("|")
+                cols = st.columns([4, 1])
+                cols[0].write(f"{merchant} ({company})")
+                if cols[1].button("Allow again", key=f"allow_{key}"):
+                    _save_and_reload(rules, rules_path, f"{merchant} can be suggested again.",
+                                     [k for k in rejected if k != key])
 
     if not rules:
         return
@@ -235,3 +271,32 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                     "Incoming": st.column_config.NumberColumn(format="accounting"),
                 },
             )
+
+
+def _show_review(rules: list[dict], rules_path: Path, rejected: list[str]) -> None:
+    """Found subscriptions waiting for a yes or no."""
+    waiting = [r for r in rules if not r["confirmed"]]
+    if not waiting:
+        return
+    with st.container(border=True):
+        st.markdown(f"**Found {len(waiting)} possible subscription(s) to check**")
+        st.caption(
+            "These charges repeat with the same description and a similar amount, so their Category "
+            "is already set to Subscription. Confirm the ones that are right. Reject removes the rule "
+            "and the app won't suggest it again. To change one, edit it in the table below."
+        )
+        for rule in waiting:
+            cols = st.columns([5, 1, 1])
+            cols[0].markdown(f"**{rule['name']}** · {rule['company'] or 'Any'} · {rule['status']}  \n{describe(rule)}")
+            if cols[1].button("Confirm", key=f"confirm_{rule['id']}", type="primary"):
+                updated = [{**r, "confirmed": True} if r["id"] == rule["id"] else r for r in rules]
+                _bump("rules_editor_version")
+                _save_and_reload(updated, rules_path, f"Confirmed {rule['name']}.")
+            if cols[2].button("Reject", key=f"reject_{rule['id']}"):
+                remaining = [r for r in rules if r["id"] != rule["id"]]
+                _bump("rules_editor_version")
+                _save_and_reload(remaining, rules_path, f"Rejected {rule['name']}.",
+                                 rejected + [rule["detected_key"]] if rule["detected_key"] else rejected)
+        if len(waiting) > 1 and st.button("Confirm all"):
+            _bump("rules_editor_version")
+            _save_and_reload([{**r, "confirmed": True} for r in rules], rules_path, "Confirmed all found subscriptions.")

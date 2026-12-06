@@ -15,9 +15,9 @@ from tracker.master import (
     add_to_master,
     build_master,
     load_raw,
-    rebuild_master,
     save_edits,
 )
+from tracker.detect import refresh_subscriptions
 from tracker.rules import default_rules_path, load_rules
 from tracker.rules_tab import show_rules_tab
 from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
@@ -45,12 +45,17 @@ with st.sidebar:
             if skipped:
                 msg += f" Skipped {skipped} already in the master file."
             st.success(msg)
+            found = refresh_subscriptions()
+            if found:
+                st.info(f"Found {len(found)} possible subscription(s). Check them on the Spending Rules tab.")
     st.caption(f"Master file: `{DEFAULT_MASTER_PATH}`")
     st.caption(f"Rules file: `{RULES_PATH}`")
 
-# Apply the saved rules to the master file once each time the app is opened.
+# Once each time the app is opened: look for subscriptions, then apply the saved rules.
 if "rules_applied" not in st.session_state:
-    rebuild_master()
+    found = refresh_subscriptions()
+    if found:
+        st.toast(f"Found {len(found)} possible subscription(s). Check them on the Spending Rules tab.")
     st.session_state["rules_applied"] = True
 
 raw = load_raw()

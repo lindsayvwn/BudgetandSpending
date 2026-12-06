@@ -84,6 +84,31 @@ open the app, after every upload, and whenever you save a rule.
 
 To delete a rule, tick the box at the left of its row, press Delete, then **Save rules**.
 
+### Subscriptions the app finds for you
+
+Each time you open the app or upload a statement, it looks for charges that
+repeat with the same description and a similar amount:
+
+* The start of the Description, up to the first word with a number in it, is
+  the merchant. "HULU 877-8244858 CA" is "HULU".
+* **Monthly**: 3 or more charges about 25 to 35 days apart. **Yearly**: 2 or
+  more about 350 to 380 days apart.
+* Each charge can be up to 25% off the one before, so a price increase stays
+  in the same subscription and goes in its price history.
+* It counts as stopped (Retired, with an End date) when the newest charge is
+  more than 45 days overdue (400 for yearly), compared with the newest
+  transaction from that company.
+
+Each one becomes a rule with Category **Subscription** right away, and shows
+up at the top of the Spending Rules tab to **Confirm** or **Reject**. Rejected
+ones (and found ones you delete) are remembered in `rules.json` and not
+suggested again, unless you click **Allow again**.
+
+Found rules have **Auto-track** ticked, so new statements keep their price
+history, End date and status up to date: a price increase is added, a stop
+retires the rule, and charges that start again reopen it. Untick Auto-track
+to keep a rule exactly as you set it.
+
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 
 ## How spending is counted
