@@ -97,11 +97,15 @@ Card Payments and Master tabs).
   totals by month or year), paychecks vs spending, and a list of every
   paycheck.
 
-Spending is the Expenditure tab: Outgoing, less refunds on card rows. Money
-coming into the bank on that tab (transfers, Venmo) is not counted as a
-refund, and credit card payments are left out so nothing counts twice.
-Paychecks are the Income tab rows (Classification PAYCHECK or Category
-Paycheck).
+Spending counts only money going out: the Outgoing column of the
+Expenditure tab. Refunds, transfers and other money coming in never lower it,
+so no month comes out negative. Credit card payments are left out so a
+purchase isn't counted twice (once on the card, again when the bill is paid):
+the Credit Card Payments tab, any row with Category Payment or Credit Card
+Payment, and bank rows that read like a card payment (e.g. "CREDIT CRD
+AUTOPAY"). A note under the filters says how many were left out. Turn on
+**Exclude rent** to leave out every row with Category Rent. Paychecks are the
+Income tab rows (Classification PAYCHECK or Category Paycheck).
 
 ## Rules & merchants
 

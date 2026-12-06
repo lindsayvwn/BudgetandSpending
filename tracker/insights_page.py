@@ -12,6 +12,8 @@ from .insights import (
     by_merchant,
     cash_flow,
     in_year,
+    is_rent,
+    left_out_payments,
     over_time,
     paycheck_rows,
     paycheck_summary,
@@ -370,13 +372,26 @@ def _paycheck_view(pay_all: pd.DataFrame, spend_all: pd.DataFrame, year: int | N
 
 # --- Page -------------------------------------------------------------------
 
+def _left_out_note(master: pd.DataFrame, year: int | None, no_rent: bool) -> None:
+    """Say what isn't counted, so the totals can be checked against the Data page."""
+    bits = ["Only money going out is counted; refunds and other money coming in don't lower spending."]
+    paid = in_year(left_out_payments(master), year)
+    if len(paid):
+        bits.append(f"{len(paid)} credit card payment(s) ({_usd(float(paid['spent'].sum()))}) are left out "
+                    "so purchases aren't counted twice.")
+    if no_rent:
+        rent = in_year(spending_rows(master), year)
+        rent = rent[is_rent(rent)]
+        bits.append(f"Rent left out: {_usd(float(rent['spent'].sum()))}." if len(rent) else "No rent found to leave out.")
+    st.caption(" ".join(bits))
+
+
 def show_insights(master: pd.DataFrame) -> None:
     st.markdown(_CSS, unsafe_allow_html=True)
-    spend_all = spending_rows(master)
     pay_all = paycheck_rows(master)
-    years = years_in(spend_all, pay_all)
+    years = years_in(spending_rows(master), pay_all)
 
-    view_col, range_col, year_col = st.columns([2, 2, 1.2])
+    view_col, range_col, year_col, rent_col = st.columns([2, 2, 1.2, 1.4], vertical_alignment="center")
     view = view_col.segmented_control("Insights", ["Spending", "Paychecks"], default="Spending",
                                       key="ins_view", label_visibility="collapsed") or "Spending"
     scope = range_col.segmented_control("Time", [ALL_TIME, "By Year"], default=ALL_TIME,
@@ -384,6 +399,10 @@ def show_insights(master: pd.DataFrame) -> None:
     year = None
     if scope == "By Year" and years:
         year = year_col.selectbox("Year", years, key="ins_year", label_visibility="collapsed")
+    no_rent = rent_col.toggle("Exclude rent", key="ins_no_rent",
+                              help="Leave out every row whose Category is Rent, so you see what you control.")
+    spend_all = spending_rows(master, exclude_rent=no_rent)
+    _left_out_note(master, year, no_rent)
 
     if view == "Paychecks":
         _paycheck_view(pay_all, spend_all, year)

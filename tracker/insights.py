@@ -1,10 +1,15 @@
 """Figures for the Insights page, worked out from the master sheet.
 
-Spending comes from the Expenditure tab: each row's Outgoing, less any
-Incoming on a card row (a refund or return). Money coming into the bank on
-the Expenditure tab (transfers, Venmo and the like) is not a refund, so it
-doesn't lower spending. Credit card payments are on their own tab and are
-left out, so nothing is counted twice.
+Spending is only money going out: the Outgoing of each row on the
+Expenditure tab. Incoming money (refunds, transfers, Venmo) never lowers it,
+so a month can't come out negative.
+
+Credit card payments are left out, so a purchase isn't counted twice (once on
+the card, again when the bill is paid): rows on the Credit Card Payments tab,
+plus any row whose Category is a card payment (Payment, Credit Card Payment)
+or whose Description reads like one (e.g. "CHASE CREDIT CRD AUTOPAY").
+
+Rent (Category Rent) can be left out with `exclude_rent`.
 
 Paychecks come from the Income tab (Classification PAYCHECK or Category
 Paycheck): each row's Incoming.
@@ -14,7 +19,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .sheets import EXPENDITURE, INCOME, sheet_of
+from .sheets import CARD_PAYMENTS, EXPENDITURE, INCOME, sheet_of
 
 UNCATEGORIZED = "Uncategorized"
 ALL_TIME = "All Time"
@@ -31,12 +36,41 @@ def _with_dates(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def spending_rows(master: pd.DataFrame) -> pd.DataFrame:
-    """Expenditure rows with a `spent` column (positive = money spent, negative = refund)."""
-    rows = master[sheet_of(master) == EXPENDITURE].copy()
-    is_card = rows["Classification"].fillna("").astype(str).str.strip() == ""
-    rows["spent"] = _money(rows["Outgoing"]) - _money(rows["Incoming"]).where(is_card, 0.0)
-    rows = rows[rows["spent"] != 0]
+CARD_PAYMENT_CATEGORIES = {"payment", "payments", "credit card payment", "credit card payments", "card payment"}
+CARD_PAYMENT_WORDS = r"CREDIT CRD|CRCARDPMT|CREDIT CARD PAY|CARD PAYMENT|CARDMEMBER SERV|PAYMENT THANK YOU|EPAY.*CARD"
+RENT_CATEGORIES = {"rent"}
+
+
+def is_card_payment(master: pd.DataFrame) -> pd.Series:
+    """Rows that pay off a credit card (they'd count the card's purchases twice)."""
+    category = master["Category"].fillna("").astype(str).str.strip().str.lower()
+    description = master["Description"].fillna("").astype(str).str.upper()
+    return (
+        (sheet_of(master) == CARD_PAYMENTS)
+        | category.isin(CARD_PAYMENT_CATEGORIES)
+        | description.str.contains(CARD_PAYMENT_WORDS, regex=True)
+    )
+
+
+def is_rent(rows: pd.DataFrame) -> pd.Series:
+    return rows["Category"].fillna("").astype(str).str.strip().str.lower().isin(RENT_CATEGORIES)
+
+
+def left_out_payments(master: pd.DataFrame) -> pd.DataFrame:
+    """Money-out rows left out of spending because they pay off a credit card."""
+    rows = master[is_card_payment(master) & (sheet_of(master) != INCOME)].copy()
+    rows["spent"] = _money(rows["Outgoing"])
+    return _with_dates(rows[rows["spent"] > 0])
+
+
+def spending_rows(master: pd.DataFrame, exclude_rent: bool = False) -> pd.DataFrame:
+    """Expenditure rows with money going out, as a positive `spent` column."""
+    keep = (sheet_of(master) == EXPENDITURE) & ~is_card_payment(master)
+    if exclude_rent:
+        keep &= ~is_rent(master)
+    rows = master[keep].copy()
+    rows["spent"] = _money(rows["Outgoing"])
+    rows = rows[rows["spent"] > 0]
     category = rows["Category"].fillna("").astype(str).str.strip()
     rows["category"] = category.where(category != "", UNCATEGORIZED)
     merchant = rows["Merchant"].fillna("").astype(str).str.strip()
