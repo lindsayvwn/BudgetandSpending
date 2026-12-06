@@ -206,3 +206,20 @@ def test_old_merchant_list_moves_into_rules_with_a_backup(tmp_path):
     assert [(r["merchant"], r["category"]) for r in data["rules"]] == [
         ("", "Phone"), ("AMAZON", "Shopping"), ("VERIZON", "Bills"), ("VENMO", "")]
     assert migrate_merchants(rules_p) is None  # only once
+
+
+def test_transfers_between_your_accounts_do_not_need_a_merchant():
+    master = pd.DataFrame({"Description": ["CAMBRIDGE SAVINGS BANK", "CAMBRIDGE SAVINGS BANK", "LYFT *RIDE"],
+                           "Merchant": "", "Outgoing": [100.0, None, 20.0], "Incoming": [None, 100.0, None],
+                           "Transfer": ["To Bank B", "From Bank A", ""]})
+    assert list(needs_merchant(master, [])["Pattern"]) == ["LYFT"]
+
+
+def test_rule_limits_read_in_a_few_words():
+    from tracker.rules_tab import limits
+
+    assert limits(clean_rule({"pattern": "Verizon", "min_amount": 14.99, "max_amount": 24.99, "company": "Bank Account",
+                              "category": "x"})) == "$14.99–$24.99 · only Bank Account"
+    assert limits(clean_rule({"pattern": "HULU", "min_amount": 19.99, "max_amount": 19.99, "start": "2025-12-11",
+                              "category": "x"})) == "$19.99 · from 12/11/2025"
+    assert limits(clean_rule({"pattern": "HULU", "category": "x"})) == ""

@@ -14,9 +14,9 @@ from difflib import SequenceMatcher
 
 import pandas as pd
 
-from .rules import _rule_mask, checking_order, clean_rule, is_usable
+from .rules import _rule_mask, checking_order, clean_rule, has_amount_limit, is_usable
 
-OVERLAP_COLUMNS = ["Used", "Also matches", "Rows", "Example", "Same result"]
+OVERLAP_COLUMNS = ["Used", "Also matches", "Rows", "Example", "Same result", "Exception", "Used id", "Other id"]
 SIMILAR = 0.8  # how alike two names must be (0 to 1) to look like a misspelling
 
 
@@ -59,6 +59,11 @@ def rule_overlaps(rows: pd.DataFrame, rules: list[dict], only: str | None = None
                         "Rows": int(both.sum()),
                         "Example": str(rows.loc[both, "description"].iloc[0]),
                         "Same result": all(first[f].casefold() == second[f].casefold() for f in shared),
+                        # A row with an amount limit winning over one without is how exceptions are made
+                        # (Verizon at $19.99 is Mom's Wifi, other Verizon is Phone), so it's on purpose.
+                        "Exception": has_amount_limit(first) and not has_amount_limit(second),
+                        "Used id": first["id"],
+                        "Other id": second["id"],
                     }
                 )
     return pd.DataFrame(out, columns=OVERLAP_COLUMNS)
@@ -159,13 +164,14 @@ def duplicate_groups(rules: list[dict]) -> list[list[str]]:
     return sorted(ok, key=len, reverse=True)
 
 
-def merge_rules(rules: list[dict], ids: list[str]) -> tuple[list[dict], list[str]]:
+def merge_rules(rules: list[dict], ids: list[str], category: str | None = None) -> tuple[list[dict], list[str]]:
     """Fold the rules `ids` into one, at the place of the highest of them.
 
     Keeps every text (dropping ones a shorter text already covers), the Merchant and Category,
     and all price history. Conditions that differ between them (company, dates) are dropped so
     the merged row still covers everything each one did. The subscription details (status,
-    tracking) come from the found subscription with the latest start. Returns (rules, detected
+    tracking) come from the found subscription with the latest start. `category` picks the Category
+    when the rows disagree. Returns (rules, detected
     keys of the rows folded away, to remember as rejected so they aren't suggested again).
     """
     from .rules import join_patterns, patterns
@@ -203,7 +209,7 @@ def merge_rules(rules: list[dict], ids: list[str]) -> tuple[list[dict], list[str
         "name": next((r["merchant"] for r in group if r["merchant"]), "") or keeper["name"],
         "pattern": join_patterns(texts),
         "merchant": next((r["merchant"] for r in group if r["merchant"]), ""),
-        "category": next((r["category"] for r in group if r["category"]), ""),
+        "category": category if category is not None else next((r["category"] for r in group if r["category"]), ""),
         "company": same("company"),
         "classification": same("classification"),
         "start": None if None in starts else min(starts),

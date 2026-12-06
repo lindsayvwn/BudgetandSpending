@@ -316,7 +316,7 @@ def test_dismissed_warnings_are_kept_with_the_rules(tmp_path):
     from tracker.rules import load_ignored, save_ignored
 
     rules_p = tmp_path / "rules.json"
-    assert load_ignored(rules_p) == {"names": [], "rows": []}
-    save_ignored(rules_p, {"names": [["exxon", "EXON"]], "rows": [["b", "a"]]})
+    assert load_ignored(rules_p) == {"names": [], "rows": [], "overlaps": []}
+    save_ignored(rules_p, {"names": [["exxon", "EXON"]], "rows": [["b", "a"]], "overlaps": [["z", "y"]]})
     save_rules([{"pattern": "HULU", "category": "Subscription"}], rules_p)  # saving rules keeps them
-    assert load_ignored(rules_p) == {"names": [["EXON", "EXXON"]], "rows": [["a", "b"]]}
+    assert load_ignored(rules_p) == {"names": [["EXON", "EXXON"]], "rows": [["a", "b"]], "overlaps": [["y", "z"]]}

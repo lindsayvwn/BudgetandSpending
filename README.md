@@ -165,6 +165,8 @@ a suggested name (for example `WDRL-POS AMZN Mktp US` → AMAZON).
   saves until you click **Save choices**, and **Undo** takes the whole batch back.
 * Saving a merchant that already has a plain row (Description contains, no
   other conditions) adds the text to that row instead of making a second one.
+* Moves between your own accounts (rows with Transfer filled on the master
+  sheet) are never listed.
 * Rows that aren't a store, like `Check #166` or a transfer, get a hint. Pick
   **Not a merchant** and they stop showing up. The **Not a merchant** list at
   the bottom of the page can be edited.
@@ -300,8 +302,16 @@ So that a choice is never made silently:
 * **Add a rule** warns you when the new row would catch transactions that
   another row already catches, and says which one would win.
 * **Rows that overlap**, under the table, lists every pair of rows that catch
-  the same transactions and both set the Merchant (or both set the Category),
-  how many, an example, and whether they agree. There's a warning when they don't.
+  the same transactions and both set the Merchant (or both set the Category).
+  Only real conflicts warn. A row with an amount limit winning over one without
+  (Verizon at $14.99–$24.99 is Linda Wifi, other Verizon is Phone) is how
+  exceptions are made, so it's listed as on purpose. For a conflict, click
+  **Intended** to stop the warning, or **Merge as …** to make the two rows one
+  with the Category you pick. Intended pairs are listed under **Kept separate**.
+
+The table's **Only when** column shows each row's amount, company,
+Classification and date limits in a few words, so exceptions are easy to
+spot without turning on More options.
 
 ## Master sheet tabs and filters
 
