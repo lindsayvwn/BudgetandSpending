@@ -118,10 +118,13 @@ def merge_names(merchants: list[dict], rules: list[dict], old: str, new: str) ->
     old, new = old.upper(), new.upper()
     merchants = [clean_merchant(m) for m in merchants]
     kept = [m for m in merchants if m["name"] != old]
+    target = next((m for m in kept if m["name"] == new), None)
     for m in merchants:
         if m["name"] == old:
+            # Keep the right name's default Category; take the misspelled one's only if it had none.
+            category = "" if target and target["category"] else m["category"]
             for pattern in m["pattern"].split("|"):
                 if pattern.strip():
-                    kept = add_mapping(kept, new, pattern.strip())
+                    kept = add_mapping(kept, new, pattern.strip(), category)
     rules = [{**r, "merchant": new} if clean_rule(r)["merchant"] == old else r for r in rules]
     return kept, rules

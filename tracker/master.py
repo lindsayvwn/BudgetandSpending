@@ -93,10 +93,17 @@ def master_rows(raw: pd.DataFrame) -> pd.DataFrame:
     return checked[keep]
 
 
-def automatic_category(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
-    """The Category a row gets without a hand-picked one: a rule's, else the statement's."""
+def automatic_category(rows: pd.DataFrame, rules: list[dict] | None, merchants: list[dict] | None = None) -> pd.Series:
+    """The Category a row gets without a hand-picked one.
+
+    A rule's Category first, then the merchant's default Category (Merchants tab), then the statement's.
+    """
+    from .merchants import merchant_categories
+
     from_rule = rule_categories(rows, rules)
-    return from_rule.where(from_rule != "", rows["category"].fillna("").astype(str))
+    from_merchant = merchant_categories(rows, merchants) if merchants else pd.Series("", index=rows.index)
+    statement = rows["category"].fillna("").astype(str)
+    return from_rule.where(from_rule != "", from_merchant.where(from_merchant != "", statement))
 
 
 def build_master(
@@ -126,7 +133,7 @@ def build_master(
             "Outgoing": outgoing.round(2),
             "Incoming": incoming.round(2),
             "Remuneration": "",
-            "Category": override.where(override != "", automatic_category(rows, rules)),
+            "Category": override.where(override != "", automatic_category(rows, rules, merchants)),
             "Merchant": _merchant_column(rows, rules, merchants),
             "Notes": rows["notes"].fillna(""),
             "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
@@ -220,7 +227,8 @@ def save_edits(
     ids = [i for i in edited_master.index if i in raw.index]
     edits = edited_master.loc[ids]
     category = edits["Category"].fillna("").astype(str).str.strip()
-    automatic = automatic_category(raw.loc[ids].reset_index(), rules).values
+    merchants = load_merchants(_rules_path(raw_path, rules_path))
+    automatic = automatic_category(raw.loc[ids].reset_index(), rules, merchants).values
     raw.loc[ids, "category_override"] = category.where(category.values != automatic, "").values
     raw.loc[ids, "notes"] = edits["Notes"].fillna("").astype(str).values
     _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path, rules, rules_path)

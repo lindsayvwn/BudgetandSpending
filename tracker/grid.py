@@ -2,7 +2,8 @@
 
 Built on AG Grid (streamlit-aggrid). Each column has a filter box under its
 heading, and the menu in each heading has more filter options (contains,
-equals, greater than, between dates and so on). Category and Notes can be
+equals, greater than and so on). The Date filter matches text, so 2025 finds
+every 2025 transaction and 2025-03 every one from March 2025. Category and Notes can be
 edited in the table.
 """
 
@@ -19,14 +20,13 @@ _DATE_FORMAT = JsCode(
         return Number(m) + '/' + Number(d) + '/' + y;
     }"""
 )
-_DATE_COMPARATOR = JsCode(
-    """function(filterDate, cellValue) {
-        if (!cellValue) return -1;
-        const [y, m, d] = String(cellValue).slice(0, 10).split('-').map(Number);
-        const cell = new Date(y, m - 1, d);
-        if (cell < filterDate) return -1;
-        if (cell > filterDate) return 1;
-        return 0;
+# What the Date filter searches: the date as stored (2025-03-14) and as shown (3/14/2025).
+_DATE_SEARCH_TEXT = JsCode(
+    """function(p) {
+        const v = p.data && p.data.Date ? String(p.data.Date).slice(0, 10) : '';
+        if (!v) return '';
+        const [y, m, d] = v.split('-');
+        return v + ' ' + Number(m) + '/' + Number(d) + '/' + y;
     }"""
 )
 _MONEY_FORMAT = JsCode(
@@ -61,8 +61,10 @@ def show_grid(rows: pd.DataFrame, category_choices: list[str], key: str, height:
     builder.configure_column("Date Character", hide=True)
     builder.configure_column(
         "Date",
-        filter="agDateColumnFilter",
-        filterParams={"comparator": _DATE_COMPARATOR, "browserDatePicker": True},
+        # A text "contains" filter: 2025 for the whole year, 2025-03 for a month, 3/14/2025 for a day.
+        filter="agTextColumnFilter",
+        filterParams={"defaultOption": "contains", "filterOptions": ["contains", "notContains", "equals", "startsWith"]},
+        filterValueGetter=_DATE_SEARCH_TEXT,
         valueFormatter=_DATE_FORMAT,
         width=150,
         sort="desc",

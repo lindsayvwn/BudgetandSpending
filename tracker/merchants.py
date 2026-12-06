@@ -55,21 +55,33 @@ _NOT_MERCHANT_WORDS = {"CHECK", "TRANSFER", "TRANSFER FROM", "TRANSFER TO", "ATM
 
 
 def clean_merchant(item: dict) -> dict:
+    """name, pattern and an optional default category ("" for none)."""
     name = str(item.get("name") or "").strip().upper()  # kept in capitals, like EXXON
     pattern = join_patterns(str(item.get("pattern") or "").split(PATTERN_SEPARATOR))
-    return {"name": name, "pattern": pattern}
+    category = item.get("category")
+    category = "" if category is None or (isinstance(category, float) and pd.isna(category)) else str(category).strip()
+    return {"name": name, "pattern": pattern, "category": category}
 
 
-def merchant_names(rows: pd.DataFrame, merchants: list[dict] | None) -> pd.Series:
-    """The merchant name for each raw row (columns description, source, transaction_date), or ""."""
+def _merchant_field(rows: pd.DataFrame, merchants: list[dict] | None, field: str) -> pd.Series:
     items = [clean_merchant(m) for m in merchants or []]
     as_rules = [
         {"id": f"m{i}", "pattern": m["pattern"], "category": m["name"], "match": "contains"}
         for i, m in enumerate(items)
         if m["name"] and m["pattern"]
     ]
-    by_id = {r["id"]: r["category"] for r in as_rules}
+    by_id = {f"m{i}": m[field] for i, m in enumerate(items)}
     return match_rules(rows, as_rules).map(lambda rid: by_id.get(rid, ""))
+
+
+def merchant_names(rows: pd.DataFrame, merchants: list[dict] | None) -> pd.Series:
+    """The merchant name for each raw row (columns description, source, transaction_date), or ""."""
+    return _merchant_field(rows, merchants, "name")
+
+
+def merchant_categories(rows: pd.DataFrame, merchants: list[dict] | None) -> pd.Series:
+    """The default Category of the merchant each row belongs to, or ""."""
+    return _merchant_field(rows, merchants, "category")
 
 
 def strip_bank_prefix(description: str) -> str:
@@ -134,16 +146,22 @@ def needs_merchant(master: pd.DataFrame, not_merchants: list[str]) -> pd.DataFra
     return groups.sort_values(["Count", "Total"], ascending=False).reset_index(drop=True)
 
 
-def add_mapping(merchants: list[dict], name: str, pattern: str) -> list[dict]:
-    """Add a pattern to a merchant, creating the merchant if it's new (names match ignoring case)."""
+def add_mapping(merchants: list[dict], name: str, pattern: str, category: str = "") -> list[dict]:
+    """Add a pattern to a merchant, creating the merchant if it's new (names match ignoring case).
+
+    A category, if given, becomes the merchant's default Category.
+    """
     merchants = [clean_merchant(m) for m in merchants]
+    category = str(category or "").strip()
     for m in merchants:
         if m["name"].lower() == name.strip().lower():
             existing = [p.strip() for p in m["pattern"].split(PATTERN_SEPARATOR) if p.strip()]
             if pattern.strip().lower() not in {p.lower() for p in existing}:
                 m["pattern"] = join_patterns(existing + [pattern])
+            if category:
+                m["category"] = category
             return merchants
-    return merchants + [clean_merchant({"name": name, "pattern": pattern})]
+    return merchants + [clean_merchant({"name": name, "pattern": pattern, "category": category})]
 
 
 # --- Keeping the Merchants tab and the rules' "Set Merchant to" in step -------
@@ -176,14 +194,15 @@ def merchant_table(merchants: list[dict], rules: list[dict]) -> list[dict]:
     key is "m:<index>" for a Merchants-tab mapping and "r:<rule id>" for a rule.
     """
     rows = [
-        {"key": f"m:{i}", "name": m["name"], "pattern": m["pattern"], "set_by": MERCHANTS_TAB}
+        {"key": f"m:{i}", "name": m["name"], "pattern": m["pattern"], "category": m["category"],
+         "set_by": MERCHANTS_TAB}
         for i, m in enumerate(clean_merchant(m) for m in merchants)
     ]
     for r in (clean_rule(r) for r in rules):
         if r["merchant"]:
             pattern = r["pattern"] or (f"Classification {r['classification']}" if r["classification"] else "")
             rows.append({"key": f"r:{r['id']}", "name": r["merchant"], "pattern": pattern,
-                         "set_by": f"Rule: {r['name'] or r['pattern']}"})
+                         "category": r["category"], "set_by": f"Rule: {r['name'] or r['pattern']}"})
     return sorted(rows, key=lambda x: (x["name"].casefold(), x["set_by"] != MERCHANTS_TAB, x["pattern"].casefold()))
 
 
@@ -198,7 +217,7 @@ def apply_merchant_edits(
     """Apply edits from the Your merchants table to both the mappings and the rules.
 
     `shown` is the rows that were in the (maybe filtered) table and `edited` what came
-    back. A rule row sets that rule's "Set Merchant to"; deleting it clears the
+    back (key, name, pattern and optionally category). A rule row sets that rule's "Set Merchant to"; deleting it clears the
     merchant (the rule stays). A rule's text can only change on the Spending Rules
     tab, so those edits are left out and their rule names returned.
     Returns (merchants, rules, rules whose text edit was ignored).
@@ -220,7 +239,9 @@ def apply_merchant_edits(
             row = by_key[key]
             name, pattern = str(row.get("name") or "").strip(), str(row.get("pattern") or "").strip()
             if name and pattern:
-                new_merchants.append(clean_merchant({"name": canonical_name(name, names), "pattern": pattern}))
+                new_merchants.append(clean_merchant(
+                    {"name": canonical_name(name, names), "pattern": pattern, "category": row.get("category")}
+                ))
 
     new_rules = []
     for r in rules:
@@ -231,6 +252,9 @@ def apply_merchant_edits(
             if row and str(row.get("pattern") or "").strip() != original[key]["pattern"]:
                 ignored.append(r["name"] or r["pattern"])
             r = {**r, "merchant": name}
+            category = str((row or {}).get("category") or "").strip()
+            if row and category:  # a rule always needs a Category, so a blank one is left as it was
+                r["category"] = category
         new_rules.append(r)
 
     for row in edited:
@@ -238,7 +262,7 @@ def apply_merchant_edits(
             continue
         name, pattern = str(row.get("name") or "").strip(), str(row.get("pattern") or "").strip()
         if name and pattern:
-            new_merchants = add_mapping(new_merchants, canonical_name(name, names), pattern)
+            new_merchants = add_mapping(new_merchants, canonical_name(name, names), pattern, row.get("category") or "")
     return new_merchants, new_rules, ignored
 
 

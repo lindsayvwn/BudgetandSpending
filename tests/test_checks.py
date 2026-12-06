@@ -25,7 +25,7 @@ def test_merge_moves_patterns_and_rules():
     merchants = [{"name": "EXXON", "pattern": "EXXONMOBIL"}, {"name": "Exon", "pattern": "EXON GAS"}]
     rules = [clean_rule({"id": "g", "pattern": "EXON", "category": "Gas", "merchant": "exon"})]
     new_m, new_r = merge_names(merchants, rules, "EXON", "EXXON")
-    assert new_m == [{"name": "EXXON", "pattern": "EXXONMOBIL | EXON GAS"}]
+    assert new_m == [{"name": "EXXON", "pattern": "EXXONMOBIL | EXON GAS", "category": ""}]
     assert new_r[0]["merchant"] == "EXXON"
 
 

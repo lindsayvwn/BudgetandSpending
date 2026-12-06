@@ -20,7 +20,16 @@ from .merchants import (
     merchant_table,
     needs_merchant,
 )
-from .rules import load_merchants, load_not_merchants, load_rules, match_rules, save_merchants, save_rules
+from .categories import PRESET_CATEGORIES
+from .rules import (
+    load_categories,
+    load_merchants,
+    load_not_merchants,
+    load_rules,
+    match_rules,
+    save_merchants,
+    save_rules,
+)
 
 ACTIONS = ["", "Save merchant", "Not a merchant"]
 MAX_GROUPS = 150
@@ -82,9 +91,12 @@ bank account a row came from.)
    Amazon. You can also edit **Your merchants** directly; separate several patterns with `|`.
 4. **Your merchants** lists names from this tab and from spending rules' *Set Merchant to*, A to Z,
    with a filter box. Renaming a rule's merchant here changes the rule too.
-5. Merchant names are kept in capitals, so "Exxon" is saved as EXXON. A name that looks like a
+5. **Default Category** (optional) fills the Category of every transaction with that merchant, like
+   EXXON → Gas. You can still change any transaction on the master sheet, and a spending rule's
+   Category wins over it. On a row set by a rule, it's that rule's Category.
+6. Merchant names are kept in capitals, so "Exxon" is saved as EXXON. A name that looks like a
    misspelling of another (EXON next to EXXON) gets a warning and a **Merge** button.
-6. **Your merchants** and **Not a merchant** save as soon as you change them. Undo takes back the last change. A spending rule's
+7. **Your merchants** and **Not a merchant** save as soon as you change them. Undo takes back the last change. A spending rule's
    *Set Merchant to* wins over this list.
 """
 
@@ -109,6 +121,17 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
         return
 
     merchants = [clean_merchant(m) for m in load_merchants(rules_path)]
+    category_choices = sorted(
+        (set(PRESET_CATEGORIES) | set(load_categories(rules_path)) | {r["category"] for r in load_rules(rules_path)}
+         | {m["category"] for m in merchants} | set(raw["category"].fillna("").astype(str))) - {""},
+        key=str.lower,
+    )
+    category_column = st.column_config.SelectboxColumn(
+        "Default Category",
+        options=category_choices,
+        help="Optional. Fills the Category of this merchant's transactions automatically. You can still change "
+        "any transaction on the master sheet, and a spending rule's Category wins over this.",
+    )
     not_merchants = load_not_merchants(rules_path)
     master = build_master(raw, load_rules(rules_path), merchants=merchants)
     version = st.session_state.get("merchants_version", 0)
@@ -143,7 +166,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
             _bump("merchants_version")
             st.rerun()
         edited = st.data_editor(
-            table[["Action", "Merchant", "Pattern", "Example", "Count", "Total", "Hint"]],
+            table.assign(Category="")[["Action", "Merchant", "Category", "Pattern", "Example", "Count", "Total", "Hint"]],
             hide_index=True,
             width="stretch",
             height=min(38 + 35 * len(table), 460),
@@ -153,6 +176,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                     "Action", options=ACTIONS, help="Pick one per row, then click Save choices below", width="medium"
                 ),
                 "Merchant": st.column_config.TextColumn("Merchant name", help="Suggested; change it if it's wrong"),
+                "Category": category_column,
                 "Pattern": st.column_config.TextColumn(
                     "Description contains", help="Shorten it to cover more rows, like AMAZON"
                 ),
@@ -188,7 +212,8 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                     if not name:
                         unnamed.append(pattern)
                         continue
-                    new_merchants = add_mapping(new_merchants, name, pattern)
+                    category = "" if pd.isna(row.get("Category")) else str(row.get("Category") or "")
+                    new_merchants = add_mapping(new_merchants, name, pattern, category)
                     saved.append(f"{pattern} → {name}")
             if unnamed and not (saved or skipped):
                 st.warning("Type a merchant name for " + ", ".join(unnamed) + " first.")
@@ -254,22 +279,24 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
                 "key": r["key"],
                 "Merchant": r["name"],
                 "Pattern": r["pattern"],
+                "Category": r["category"],
                 "Set by": r["set_by"],
                 "Rows": counts.get(r["key"], 0) if r["set_by"] != MERCHANTS_TAB else counts.get(r["name"], 0),
             }
             for r in shown
         ],
-        columns=["key", "Merchant", "Pattern", "Set by", "Rows"],
+        columns=["key", "Merchant", "Category", "Pattern", "Set by", "Rows"],
     )
     edited_mine = st.data_editor(
         mine,
         hide_index=True,
         width="stretch",
         num_rows="dynamic",
-        column_order=["Merchant", "Pattern", "Set by", "Rows"],
+        column_order=["Merchant", "Category", "Pattern", "Set by", "Rows"],
         disabled=["Set by", "Rows"],
         column_config={
             "Merchant": st.column_config.TextColumn("Merchant name", required=True),
+            "Category": category_column,
             "Pattern": st.column_config.TextColumn(
                 "Description contains", help="Separate several with |, like AMAZON | AMZN", required=True
             ),
@@ -283,6 +310,7 @@ def show_merchants_tab(raw: pd.DataFrame, rules_path: Path) -> None:
             "key": "" if pd.isna(r["key"]) else str(r["key"]),
             "name": "" if pd.isna(r["Merchant"]) else str(r["Merchant"]),
             "pattern": "" if pd.isna(r["Pattern"]) else str(r["Pattern"]),
+            "category": "" if pd.isna(r["Category"]) else str(r["Category"]),
         }
         for _, r in edited_mine.iterrows()
     ]
