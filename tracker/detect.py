@@ -8,9 +8,12 @@ How it works:
    "HULU 877-8244858 CA" becomes "HULU" and "AMAZON MKTPL*TW6702ER3" becomes
    "AMAZON MKTPL". Rows are grouped by Company and key.
 2. A group is a subscription when its charges are spaced 25 to 35 days apart
-   (monthly) or 350 to 380 days apart (yearly), and each charge is within 25%
+   (monthly), 55 to 66 (every 2 months), 85 to 97 (quarterly) or 350 to 380
+   days apart (yearly), and each charge is within 25%
    of the one before, so a price increase like $14.99 to $17.99 stays in the
-   same subscription. Monthly needs 3 charges, yearly needs 2.
+   same subscription. Yearly needs 2 charges, the others 3. When a description
+   fails because it mixes very different amounts, its charges are split into
+   amount groups and each is checked on its own.
 3. Each time the amount changes, the date and new price go in the price
    history.
 4. It counts as stopped when the newest charge is well overdue (45 days for
@@ -34,6 +37,8 @@ MAX_KEY_WORDS = 3
 FREQUENCIES = {
     # name: (shortest gap, longest gap, charges needed, overdue after this many days)
     "Monthly": (25, 35, 3, 45),
+    "Every 2 months": (55, 66, 3, 90),
+    "Quarterly": (85, 97, 3, 130),
     "Yearly": (350, 380, 2, 400),
 }
 _TOKEN = re.compile(r"[^\s*#]+")
@@ -50,10 +55,17 @@ class Found:
     charges: int
     price_history: list[dict] = field(default_factory=list)
     stopped: bool = False
+    # Set when one description carries more than one subscription, told apart by amount.
+    min_amount: float | None = None
+    max_amount: float | None = None
+    ids: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
-        return re.sub(r"\.(Com|Net|Org|Tv)\b", lambda m: m.group().lower(), self.pattern.title())
+        name = re.sub(r"\.(Com|Net|Org|Tv)\b", lambda m: m.group().lower(), self.pattern.title())
+        if self.min_amount is not None:
+            name += f" (${self.price_history[-1]['amount']:,.2f})"
+        return name
 
     @property
     def status(self) -> str:
@@ -94,6 +106,20 @@ def _price_history(charges: pd.DataFrame) -> list[dict]:
     return history
 
 
+def _amount_clusters(charges: pd.DataFrame) -> list[pd.DataFrame]:
+    """Split charges into groups of similar amounts (each within 25% of its neighbour)."""
+    ordered = charges.sort_values("amount")
+    clusters, current = [], [ordered.index[0]]
+    for prev, idx in zip(ordered.index, ordered.index[1:]):
+        if _similar(ordered.at[prev, "amount"], ordered.at[idx, "amount"]):
+            current.append(idx)
+        else:
+            clusters.append(current)
+            current = [idx]
+    clusters.append(current)
+    return [charges.loc[c] for c in clusters]
+
+
 def _check_group(charges: pd.DataFrame, latest: pd.Timestamp) -> tuple[str, bool] | None:
     """(frequency, stopped) when the charges look like a subscription, else None."""
     charges = charges.sort_values("date")
@@ -122,6 +148,7 @@ def find_subscriptions(raw: pd.DataFrame) -> list[Found]:
         {
             "company": rows["source"].astype(str),
             "pattern": rows["description"].map(merchant_pattern),
+            "id": rows["id"].astype(str),
             "date": pd.to_datetime(rows["transaction_date"]),
             "amount": (-amount).round(2),
         }
@@ -132,25 +159,43 @@ def find_subscriptions(raw: pd.DataFrame) -> list[Found]:
 
     found = []
     for (company, merchant), charges in df.groupby(["company", "merchant"]):
-        result = _check_group(charges, latest_by_company[company])
-        if result is None:
+        latest = latest_by_company[company]
+        result = _check_group(charges, latest)
+        if result is not None:
+            found.append(_found(f"{company}|{merchant}", company, charges, result))
             continue
-        charges = charges.sort_values("date")
-        frequency, stopped = result
-        found.append(
-            Found(
-                key=f"{company}|{merchant}",
-                company=company,
-                pattern=charges["pattern"].iloc[-1],
-                frequency=frequency,
-                first=charges["date"].iloc[0].date().isoformat(),
-                last=charges["date"].iloc[-1].date().isoformat(),
-                charges=len(charges),
-                price_history=_price_history(charges),
-                stopped=stopped,
-            )
-        )
+        # One description can carry several subscriptions with different amounts,
+        # like an insurer billing $116 a month and $19.54 every two months.
+        clusters = _amount_clusters(charges)
+        if len(clusters) < 2:
+            continue
+        for rank, cluster in enumerate(clusters, start=1):
+            result = _check_group(cluster, latest)
+            if result is None:
+                continue
+            low, high = cluster["amount"].min(), cluster["amount"].max()
+            item = _found(f"{company}|{merchant}|{rank}", company, cluster, result)
+            item.min_amount = round(low * (1 - AMOUNT_TOLERANCE), 2)
+            item.max_amount = round(high * (1 + AMOUNT_TOLERANCE), 2)
+            found.append(item)
     return found
+
+
+def _found(key: str, company: str, charges: pd.DataFrame, result: tuple[str, bool]) -> Found:
+    charges = charges.sort_values("date")
+    frequency, stopped = result
+    return Found(
+        key=key,
+        company=company,
+        pattern=charges["pattern"].iloc[-1],
+        frequency=frequency,
+        first=charges["date"].iloc[0].date().isoformat(),
+        last=charges["date"].iloc[-1].date().isoformat(),
+        charges=len(charges),
+        price_history=_price_history(charges),
+        stopped=stopped,
+        ids=list(charges["id"]),
+    )
 
 
 def rule_from_found(found: Found) -> dict:
@@ -161,6 +206,8 @@ def rule_from_found(found: Found) -> dict:
             "match": "contains",
             "pattern": found.pattern,
             "company": found.company,
+            "min_amount": found.min_amount,
+            "max_amount": found.max_amount,
             "category": "Subscription",
             "status": found.status,
             "start": found.first,
@@ -217,7 +264,6 @@ def update_rules_from_data(
     by_key = {r["detected_key"]: i for i, r in enumerate(rules) if r["detected_key"]}
     rows = master_rows(raw)
     covered = match_rules(rows, rules)
-    row_key = rows["source"].astype(str) + "|" + rows["description"].map(merchant_pattern).str.upper().str.split().str.join(" ")
 
     added = []
     for item in found:
@@ -228,7 +274,7 @@ def update_rules_from_data(
             continue
         if item.key in rejected:
             continue
-        in_group = row_key == item.key
+        in_group = rows["id"].astype(str).isin(item.ids)
         if (covered[in_group] != "").all():
             continue
         rules.append(rule_from_found(item))

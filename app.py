@@ -122,7 +122,7 @@ with spending_tab:
     st.caption(
         "Filter like in Excel: type in the box under any column heading, or click the menu in the heading "
         "for more options (contains, greater than, between dates). Click a heading to sort. "
-        "Click a Category or Notes cell to change it, then click Save changes. "
+        "Click a Category or Notes cell to change it; it saves by itself as soon as you leave the cell. "
         "A Category you pick here beats any spending rule."
     )
     master = build_master(raw, rules, with_rule=True)
@@ -143,9 +143,13 @@ with spending_tab:
             inc = pd.to_numeric(shown["Incoming"], errors="coerce").sum()
             st.caption(f"Showing {len(shown)} of {len(tab_rows[tab])} rows · Outgoing ${out:,.2f} · Incoming ${inc:,.2f}")
             edited_tabs.append(shown)
-    if st.button("Save changes"):
-        save_edits(merge_edits(master, edited_tabs))
-        st.success("Saved.")
+    # Save edits as soon as a cell changes, so nothing is lost if you forget.
+    merged = merge_edits(master, edited_tabs)
+    cols = ["Category", "Notes"]
+    changed = (merged[cols].fillna("").astype(str) != master[cols].fillna("").astype(str)).any(axis=1)
+    if changed.any():
+        save_edits(merged[changed])
+        st.toast(f"Saved {int(changed.sum())} change(s).")
         st.rerun()
 
     # --- How each row was counted ---------------------------------------------

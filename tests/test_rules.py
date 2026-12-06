@@ -42,7 +42,7 @@ def test_rules_file_sits_next_to_data_and_round_trips(tmp_path):
     raw_p, master_p, rules_p = setup(tmp_path, [HULU_RULE])
     assert rules_p.parent == raw_p.parent
     saved = json.loads(rules_p.read_text())
-    assert saved["version"] == 1 and saved["rules"][0]["id"].startswith("r_")
+    assert saved["version"] == 2 and saved["rules"][0]["id"].startswith("r_")
     assert load_rules(rules_p) == saved["rules"]
     assert load_rules(tmp_path / "missing.json") == []
 
@@ -138,7 +138,7 @@ def test_amount_limits_several_patterns_and_specific_rules_first(tmp_path):
     raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
     save_rules(
         [
-            {"id": "r_phone", "pattern": "verizon, vzwrlss", "category": "Phone"},
+            {"id": "r_phone", "pattern": "verizon | vzwrlss", "category": "Phone"},
             {"id": "r_wifi", "pattern": "verizon", "min_amount": 19.99, "max_amount": 19.99, "category": "Mom's Wifi"},
         ],
         rules_p,
@@ -192,3 +192,22 @@ def test_rule_sets_merchant_and_paycheck_goes_to_income(tmp_path):
     assert m.loc["Transfer from Venmo", "Merchant"] == ""
     master = build_master(load_raw(raw_p, master_p), load_rules(rules_p))
     assert list(rows_for_tab(master, INCOME)["Description"]) == ["DEPOSIT - ACH ACME PAYROLL 1234"]
+
+
+def test_old_comma_patterns_are_converted_and_commas_now_stay_in_the_text(tmp_path):
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps({"version": 1, "rules": [{"id": "r_1", "pattern": "verizon, vzwrlss", "category": "Phone"}]}))
+    assert load_rules(path)[0]["pattern"] == "verizon | vzwrlss"
+    save_rules(load_rules(path), path)
+    assert load_rules(path)[0]["pattern"] == "verizon | vzwrlss"
+
+    rows = pd.DataFrame(
+        {
+            "description": ["Deposit - ACH TEKsystems, Inc. - ACH", "Inc. something else"],
+            "source": ["Bank Account"] * 2,
+            "transaction_date": ["2026-01-01"] * 2,
+        }
+    )
+    rule = clean_rule({"id": "r_t", "pattern": "Deposit - ACH TEKsystems, Inc. - ACH | Deposit - ACH TEKSYSTEMS",
+                       "category": "Paycheck"})
+    assert list(match_rules(rows, [rule])) == ["r_t", ""]

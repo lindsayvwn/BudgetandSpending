@@ -8,7 +8,8 @@ Each rule has:
 * name: a label, like "Hulu".
 * match / pattern: how the Description is checked ("contains",
   "starts with" or "exact"), ignoring upper and lower case. Separate several
-  patterns with commas to match any of them, like "verizon, vzwrlss".
+  patterns with | to match any of them, like "verizon | vzwrlss". (Files
+  from before version 2 separated them with commas; they are converted on load.)
 * min_amount / max_amount: optional limits on the amount (Outgoing or
   Incoming, as a positive number). Set both to 19.99 to match exactly 19.99.
 * company: only match rows from this Company, or "" for any company.
@@ -99,6 +100,8 @@ def clean_rule(rule: dict) -> dict:
         out[key] = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
     if not out["id"]:
         out["id"] = new_id()
+    if not out["name"]:
+        out["name"] = out["pattern"]
     if out["match"] not in MATCH_TYPES:
         out["match"] = "contains"
     if out["status"] not in STATUSES:
@@ -137,8 +140,21 @@ def _read_file(path: Path) -> dict:
     return data if isinstance(data, dict) else {"rules": data}
 
 
+PATTERN_SEPARATOR = "|"
+
+
+def _upgrade(rule: dict, version: int) -> dict:
+    """Version 1 files separated several patterns with commas; now it's |."""
+    if version < 2 and isinstance(rule.get("pattern"), str) and "," in rule["pattern"]:
+        parts = [p.strip() for p in rule["pattern"].split(",") if p.strip()]
+        rule = {**rule, "pattern": f" {PATTERN_SEPARATOR} ".join(parts)}
+    return rule
+
+
 def load_rules(path: Path) -> list[dict]:
-    return [clean_rule(r) for r in _read_file(path).get("rules", [])]
+    data = _read_file(path)
+    version = int(data.get("version", 1) or 1)
+    return [clean_rule(_upgrade(r, version)) for r in data.get("rules", [])]
 
 
 def load_rejected(path: Path) -> list[str]:
@@ -168,7 +184,7 @@ def save_rules(
         categories = load_categories(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "version": 1,
+        "version": 2,
         "rules": [clean_rule(r) for r in rules],
         "rejected": sorted(set(rejected)),
         "categories": sorted({c.strip() for c in categories if c and c.strip()}, key=str.lower),
@@ -207,8 +223,12 @@ def checking_order(rules: list[dict]) -> list[dict]:
 
 
 def patterns(rule: dict) -> list[str]:
-    """A rule's patterns: its pattern split on commas."""
-    return [p.strip().lower() for p in rule.get("pattern", "").split(",") if p.strip()]
+    """A rule's patterns: its pattern split on |."""
+    return [p.strip().lower() for p in rule.get("pattern", "").split(PATTERN_SEPARATOR) if p.strip()]
+
+
+def join_patterns(texts: list[str]) -> str:
+    return f" {PATTERN_SEPARATOR} ".join(t.strip() for t in texts if t and t.strip())
 
 
 def has_amount_limit(rule: dict) -> bool:
