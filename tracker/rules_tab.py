@@ -18,6 +18,7 @@ from .rules import (
     current_price,
     join_patterns,
     load_categories,
+    load_merchants,
     match_rules,
     load_rejected,
     load_rules,
@@ -274,7 +275,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
 
     _show_categories(rules, rules_path, custom)
 
-    master = build_master(raw, rules, with_rule=True) if not raw.empty else None
+    master = build_master(raw, rules, with_rule=True, merchants=load_merchants(rules_path)) if not raw.empty else None
     counts = master["Rule"][master["Rule"] != ""].value_counts().to_dict() if master is not None else {}
 
     companies = sorted(set(raw["source"].dropna()) - {""}) if not raw.empty else []

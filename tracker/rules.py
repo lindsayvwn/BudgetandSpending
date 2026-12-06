@@ -166,6 +166,34 @@ def load_rejected(path: Path) -> list[str]:
     return [str(k) for k in _read_file(path).get("rejected", [])]
 
 
+def load_merchants(path: Path) -> list[dict]:
+    """Merchant name mappings (see merchants.py)."""
+    return [m for m in _read_file(path).get("merchants", []) if isinstance(m, dict)]
+
+
+def load_not_merchants(path: Path) -> list[str]:
+    return [str(p) for p in _read_file(path).get("not_merchants", [])]
+
+
+def save_merchants(path: Path, merchants: list[dict] | None = None, not_merchants: list[str] | None = None) -> None:
+    """Write the merchant lists, keeping everything else in the file."""
+    path = Path(path)
+    data = _read_file(path)
+    data.setdefault("version", 2)
+    if merchants is not None:
+        data["merchants"] = [
+            {"name": str(m.get("name", "")).strip(), "pattern": str(m.get("pattern", "")).strip()}
+            for m in merchants
+            if str(m.get("name", "")).strip() and str(m.get("pattern", "")).strip()
+        ]
+    if not_merchants is not None:
+        data["not_merchants"] = sorted({p.strip() for p in not_merchants if p and p.strip()}, key=str.lower)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def load_categories(path: Path) -> list[str]:
     """Category choices you added yourself."""
     return [str(c) for c in _read_file(path).get("categories", [])]
@@ -187,7 +215,9 @@ def save_rules(
     if categories is None:
         categories = load_categories(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    existing = _read_file(path)
     payload = {
+        **{k: v for k, v in existing.items() if k in ("merchants", "not_merchants")},
         "version": 2,
         "rules": [clean_rule(r) for r in rules],
         "rejected": sorted(set(rejected)),

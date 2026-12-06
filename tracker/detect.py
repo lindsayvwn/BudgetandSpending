@@ -29,11 +29,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from .text import merchant_pattern  # noqa: F401  (also used by other modules through here)
 from .master import DEFAULT_MASTER_PATH, DEFAULT_RAW_PATH, load_raw, master_rows, rebuild_master
 from .rules import clean_rule, default_rules_path, load_rejected, load_rules, match_rules, new_id, save_rules
 
 AMOUNT_TOLERANCE = 0.25
-MAX_KEY_WORDS = 3
 FREQUENCIES = {
     # name: (shortest gap, longest gap, charges needed, overdue after this many days)
     "Monthly": (25, 35, 3, 45),
@@ -41,7 +41,6 @@ FREQUENCIES = {
     "Quarterly": (85, 97, 3, 130),
     "Yearly": (350, 380, 2, 400),
 }
-_TOKEN = re.compile(r"[^\s*#]+")
 
 
 @dataclass
@@ -80,22 +79,6 @@ class Found:
     @property
     def end(self) -> str | None:
         return self.last if self.stopped else None
-
-
-def merchant_pattern(description: str) -> str:
-    """The start of a description, up to the first word with a digit (at most 3 words).
-
-    Taken from the description as written, so it can be used as a "contains" rule.
-    """
-    description = str(description or "")
-    words = []
-    for match in _TOKEN.finditer(description):
-        if any(ch.isdigit() for ch in match.group()) or len(words) == MAX_KEY_WORDS:
-            break
-        words.append(match)
-    if not words:
-        return ""
-    return description[words[0].start() : words[-1].end()].strip()
 
 
 def _similar(a: float, b: float) -> bool:

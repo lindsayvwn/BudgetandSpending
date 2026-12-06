@@ -51,15 +51,18 @@ rather than editing the CSV in Excel.
 | Incoming | Amount, when positive | Credit |
 | Remuneration | Blank for now | Blank for now |
 | Category | The statement's Category, unless you pick another in the app | Blank unless you pick one |
-| Merchant | Blank for now | Blank for now |
+| Merchant | From a rule or the **Merchants** tab | same |
 | Notes | Whatever you type in the app | same |
 | Balance | Blank | Balance |
 | Classification | Blank | Classification |
 
 The extra categories you can choose live in `tracker/categories.py`.
 
-The `data/` folder is in `.gitignore`, so your transactions and your spending
-rules never get committed.
+`data/rules.json` also holds your merchant names, and `data/companies.json`
+holds the companies you added in the sidebar.
+
+The `data/` folder is in `.gitignore`, so your transactions, spending rules,
+merchants and companies never get committed.
 
 ## Spending rules
 
@@ -147,6 +150,24 @@ to keep a rule exactly as you set it.
 
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 
+## Merchants
+
+The **Merchants** tab fills the Merchant column. (It's called Merchants, not
+Companies, because the Company column already means the card or account a
+row came from.)
+
+* **Needs a merchant** lists descriptions that no rule or merchant covers yet,
+  with a suggested name (for example `WDRL-POS AMZN Mktp US` → Amazon). Pick
+  **Save merchant** in the Action column to keep it, after fixing the name if
+  you like. It saves straight away, and **Undo** takes it back.
+* Rows that aren't a store, like `Check #166` or a transfer, get a hint. Pick
+  **Not a merchant** and they stop showing up.
+* **Your merchants** lists each merchant with the description text that
+  points to it. Several patterns go in one cell, separated by `|`, like
+  `AMAZON|AMZN` = Amazon, or `VENMO - PAYMENT` = Venmo.
+
+A spending rule with a Merchant set wins over the Merchants tab.
+
 ## Master sheet tabs and filters
 
 The master sheet in the app works like a filtered table in Excel: type in the
@@ -187,8 +208,16 @@ The table uses the `streamlit-aggrid` package. After updating, install it once:
 The spending chart still counts card purchases only; bank rows are on the
 master sheet but not in the chart yet.
 
-To add a card or bank, write a reader in `tracker/importers.py` that returns the master
-columns, and add it to `IMPORTERS`.
+### Adding a company
+
+In the sidebar's **Company** list, pick **➕ Add new…**, type the name (like
+`Chase Freedom`), and upload its CSV. The app works out the file layout from
+its header: Debit and Credit columns mean a bank layout, Type and Amount mean
+a card layout. You can pick the layout yourself instead. The company is saved
+when its first file is added, and shows in the list from then on.
+
+For a file with different columns, write a reader in `tracker/importers.py` and
+add it to `LAYOUTS` in `tracker/companies.py`.
 
 ## Tests
 
