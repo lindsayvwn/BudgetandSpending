@@ -112,6 +112,13 @@ open the app, after every upload, and whenever you save a rule.
 
 Changes in the rules table save by themselves as soon as you leave a cell. To delete a rule, tick the box at the left of its row and press Delete.
 
+### Finding a rule
+
+Above the **Your rules** table, type in **Filter rules** to show only rules
+whose name, text, merchant, classification or notes contain it, and pick
+categories or statuses to narrow it further. Edits, deletes and new rows in a
+filtered table save as usual, and hidden rules are left alone.
+
 ### Subscriptions the app finds for you
 
 Each time you open the app or upload a statement, it looks for charges that
@@ -126,7 +133,10 @@ repeat with the same description and a similar amount:
   electric bill that goes up in winter) is suggested with Category
   **Utilities** and frequency "Monthly, amount varies". It needs 4 or more
   charges, about one a month, with the biggest no more than 5 times the
-  smallest. Credit card payments are never suggested.
+  smallest. Heating bills can swing much more than that (about $25 in summer,
+  about $390 in winter), so there's no size limit when the bank's Classification
+  is UTILITIES or there are 6 or more monthly charges. Credit card payments are
+  never suggested.
 * When one description carries charges of very different sizes (an insurer
   billing $116 a month and $19.54 every two months), the charges are split by
   amount and each group is checked on its own. Each one found becomes its own

@@ -73,6 +73,40 @@ def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
     return table
 
 
+def filter_rules(rules: list[dict], text: str = "", categories=(), statuses=()) -> list[dict]:
+    """Rules whose name, pattern, merchant, classification or notes contain text, in the picked categories/statuses."""
+    text = text.strip().lower()
+    out = []
+    for r in rules:
+        haystack = " ".join(str(r.get(k) or "") for k in ("name", "pattern", "merchant", "classification", "notes"))
+        if text and text not in haystack.lower():
+            continue
+        if categories and r["category"] not in categories:
+            continue
+        if statuses and r["status"] not in statuses:
+            continue
+        out.append(r)
+    return out
+
+
+def merge_filtered(rules: list[dict], shown: list[dict], edited: list[dict]) -> list[dict]:
+    """Put edits made on a filtered table back into the full list.
+
+    Rules that were hidden stay as they are, a shown rule missing from edited was
+    deleted, and rules with new ids were added.
+    """
+    shown_ids = {r["id"] for r in shown}
+    by_id = {r["id"]: r for r in edited}
+    out = []
+    for r in rules:
+        if r["id"] not in shown_ids:
+            out.append(r)
+        elif r["id"] in by_id:
+            out.append(by_id[r["id"]])
+    known = {r["id"] for r in rules}
+    return out + [r for r in edited if r["id"] not in known]
+
+
 def _blank(value) -> bool:
     if value is None:
         return True
@@ -288,7 +322,21 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
 
     st.markdown("##### Your rules")
     details = st.toggle("Show subscription details", help="Status, Start, End, prices, how often and Auto-track")
-    table = _rules_table(rules, counts)
+    f1, f2, f3 = st.columns([2, 2, 2])
+    search = f1.text_input("Filter rules", placeholder="Search name, text, merchant, notes", key="rules_filter_text")
+    pick_cats = f2.multiselect(
+        "Category", sorted({r["category"] for r in rules if r["category"]}), key="rules_filter_cats",
+        placeholder="All categories",
+    )
+    pick_status = f3.multiselect(
+        "Status", [s for s in STATUSES if any(r["status"] == s for r in rules)], key="rules_filter_status",
+        placeholder="All statuses",
+    )
+    shown = filter_rules(rules, search, pick_cats, pick_status)
+    filtering = len(shown) != len(rules)
+    if filtering:
+        st.caption(f"Showing {len(shown)} of {len(rules)} rules. Clear the filters to see them all.")
+    table = _rules_table(shown, counts)
     version = st.session_state.get("rules_editor_version", 0)
     edited = st.data_editor(
         table,
@@ -348,11 +396,11 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                 default=False,
             ),
         },
-        # The key changes with the toggle: the table keeps its old columns otherwise.
-        key=f"rules_editor_{version}_{'details' if details else 'basic'}",
+        # The key changes with the toggle and filters: the table keeps its old columns/rows otherwise.
+        key=f"rules_editor_{version}_{'details' if details else 'basic'}_{hash((search, tuple(pick_cats), tuple(pick_status)))}",
     )
     st.caption("Changes save automatically as soon as you finish editing a cell. Use Undo above to take one back.")
-    new_rules = _rules_from_table(edited, rules)
+    new_rules = merge_filtered(rules, shown, _rules_from_table(edited, shown))
     if new_rules != rules:
         kept = {r["id"] for r in new_rules}
         # A found subscription you delete is remembered, so it isn't suggested again.
