@@ -194,6 +194,11 @@ row came from.)
   the statement's own. So you can still change any transaction on the master
   sheet.
 
+* **Merchants by category** (read only): pick a category to see which
+  merchants' transactions land in it on the master sheet, with the number of
+  transactions, Outgoing and Incoming totals, and whether it's the merchant's
+  Default Category.
+
 A spending rule with a Merchant set wins over the Merchants tab. When they
 name different merchants for the same transactions, both tabs show a warning.
 

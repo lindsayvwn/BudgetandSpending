@@ -165,3 +165,22 @@ def test_merchant_default_category_fills_in_but_rules_and_hand_edits_win(tmp_pat
     save_edits(m, raw_p, master_p, rules_p)
     master = pd.read_csv(master_p, keep_default_na=False).set_index("Description")
     assert master.loc["EXXONMOBIL 9921", "Category"] == "Car" and master.loc["EXXONMOBIL 4471", "Category"] == "Gas"
+
+
+def test_merchants_in_category():
+    from tracker.merchants import merchants_in_category
+
+    master = pd.DataFrame(
+        {
+            "Merchant": ["EXXON", "EXXON", "SHELL", "AMAZON", ""],
+            "Category": ["Gas", "Gas", "Gas", "Shopping", "Gas"],
+            "Outgoing": [40.0, 35.0, 30.0, 12.0, 5.0],
+            "Incoming": [None, None, None, None, None],
+        }
+    )
+    merchants = [{"name": "Exxon", "pattern": "EXXON", "category": "Gas"},
+                 {"name": "Mobil", "pattern": "MOBIL", "category": "Gas"}]
+    got = merchants_in_category(master, merchants, "Gas")
+    assert list(got["Merchant"]) == ["EXXON", "SHELL", "MOBIL"]
+    assert list(got["Transactions"]) == [2, 1, 0] and got.loc[0, "Outgoing"] == 75.0
+    assert list(got["Default Category"]) == [True, False, True]
