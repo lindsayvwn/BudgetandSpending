@@ -280,3 +280,33 @@ def test_categories_are_listed_once(tmp_path):
     save_rules([], rules_p)  # the next save cleans the file
     assert json.loads(rules_p.read_text())["categories"] == ["Nala", "Rent"]
     assert merge_categories(["Utilities", "Gas"], ["utilities", "Rent", ""], ["GAS "]) == ["Gas", "Rent", "Utilities"]
+
+
+def test_renaming_a_category_reaches_rules_lists_and_hand_picked_rows(tmp_path):
+    import io
+
+    from tracker.categories import rename_category
+    from tracker.importers import read_bank_csv
+    from tracker.master import add_to_master, load_raw, rename_override, set_override
+
+    rules = [{"name": "Chewy", "pattern": "CHEWY", "merchant": "CHEWY", "category": "nala"},
+             {"name": "Hulu", "pattern": "HULU", "category": "Subscription"}]
+    new_rules, custom, hidden = rename_category("Nala", "Dog", rules, ["Nala", "Trips"], [])
+    assert [r["category"] for r in new_rules] == ["Dog", "Subscription"]
+    assert custom == ["Trips", "Dog"] and hidden == []
+    # A standard category: the old name is hidden and the new one is yours.
+    new_rules, custom, hidden = rename_category("Subscription", "Streaming", rules, [], [])
+    assert new_rules[1]["category"] == "Streaming" and custom == ["Streaming"] and hidden == ["Subscription"]
+
+    raw_p, master_p = tmp_path / "raw.csv", tmp_path / "master.csv"
+    body = "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+    body += "1,1/5/2026,,CHEWY 1,40,,Posted,1,\n1,1/6/2026,,CHEWY 2,35,,Posted,1,\n"
+    add_to_master(read_bank_csv(io.StringIO(body)), raw_p, master_p)
+    raw = load_raw(raw_p, master_p)
+    raw.loc[raw["description"] == "CHEWY 1", "category_override"] = "Nala"
+    raw.to_csv(raw_p, index=False)
+    ids = rename_override("nala", "Dog", raw_p, master_p)
+    raw = load_raw(raw_p, master_p).set_index("description")
+    assert len(ids) == 1 and raw.loc["CHEWY 1", "category_override"] == "Dog" and raw.loc["CHEWY 2", "category_override"] == ""
+    set_override(ids, "Nala", raw_p, master_p)  # Undo
+    assert load_raw(raw_p, master_p).set_index("description").loc["CHEWY 1", "category_override"] == "Nala"

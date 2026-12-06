@@ -244,3 +244,41 @@ def save_edits(
     raw.loc[ids, "category_override"] = category.where(category.values != automatic, "").values
     raw.loc[ids, "notes"] = edits["Notes"].fillna("").astype(str).values
     _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path, rules, rules_path)
+
+
+def rename_override(
+    old: str,
+    new: str,
+    raw_path: Path = DEFAULT_RAW_PATH,
+    master_path: Path = DEFAULT_MASTER_PATH,
+) -> list[str]:
+    """Hand-picked Categories named `old` (any case) become `new`. Returns the ids changed.
+
+    The master file is rebuilt afterwards by whoever saves the rules.
+    """
+    raw_path, master_path = Path(raw_path), Path(master_path)
+    raw = load_raw(raw_path, master_path)
+    if raw.empty:
+        return []
+    hit = raw["category_override"].fillna("").astype(str).str.strip().str.casefold() == old.strip().casefold()
+    if not hit.any():
+        return []
+    raw.loc[hit, "category_override"] = new
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    raw.sort_values(["transaction_date", "source"], ascending=[False, True]).to_csv(raw_path, index=False)
+    return list(raw.loc[hit, "id"])
+
+
+def set_override(
+    ids: list[str],
+    value: str,
+    raw_path: Path = DEFAULT_RAW_PATH,
+    master_path: Path = DEFAULT_MASTER_PATH,
+) -> None:
+    """Set the hand-picked Category of these rows (used to undo a rename)."""
+    raw_path, master_path = Path(raw_path), Path(master_path)
+    raw = load_raw(raw_path, master_path)
+    if raw.empty or not ids:
+        return
+    raw.loc[raw["id"].isin(set(ids)), "category_override"] = value
+    raw.sort_values(["transaction_date", "source"], ascending=[False, True]).to_csv(raw_path, index=False)
