@@ -285,7 +285,8 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         hide_index=True,
         width="stretch",
         num_rows="dynamic",
-        column_order=BASIC_COLUMNS + (DETAIL_COLUMNS if details else []),
+        # Subscription details go right after the rule's name, so they're in view when switched on.
+        column_order=BASIC_COLUMNS[:1] + (DETAIL_COLUMNS if details else []) + BASIC_COLUMNS[1:],
         disabled=["Current price", "Matches", "Every"],
         column_config={
             "Name": st.column_config.TextColumn("Rule name", help="A label for the rule, like Hulu"),
@@ -332,7 +333,8 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                 default=False,
             ),
         },
-        key=f"rules_editor_{version}",
+        # The key changes with the toggle: the table keeps its old columns otherwise.
+        key=f"rules_editor_{version}_{'details' if details else 'basic'}",
     )
     st.caption("Changes save automatically as soon as you finish editing a cell. Use Undo above to take one back.")
     new_rules = _rules_from_table(edited, rules)
