@@ -38,7 +38,7 @@ def test_needs_merchant_groups_and_flags_checks(tmp_path):
     raw_p, master_p, _ = setup(tmp_path)
     groups = needs_merchant(build_master(load_raw(raw_p, master_p)), []).set_index("Pattern")
     assert groups.loc["Check", "Count"] == 2 and bool(groups.loc["Check", "Not a merchant?"])
-    assert groups.loc["VZWRLSS*APOCC V", "Suggested"] == "VERIZON"
+    assert groups.loc["VZWRLSS", "Suggested"] == "VERIZON"
     assert not bool(groups.loc["Verizon", "Not a merchant?"])
 
 
@@ -125,3 +125,21 @@ def test_new_names_use_existing_spelling_and_clashes_are_listed():
     assert clashes.to_dict("records") == [
         {"Rule": "Mom's wifi", "Rule sets": "MOM'S WIFI", "Merchants tab says": "VERIZON", "Rows": 1}
     ]
+
+
+def test_one_pattern_covers_every_ride_from_the_same_merchant():
+    from tracker.merchants import merchant_key, merchant_names
+
+    assert merchant_key("LYFT *AIRPORT 11-10") == merchant_key("LYFT *RIDE SUN 7AM") == "LYFT"
+    assert merchant_key("PPY*Thriveworks") == "Thriveworks"
+    assert merchant_key("AMAZON MKTPL*TW6702ER3") == "AMAZON MKTPL"
+    rows = pd.DataFrame({"description": ["LYFT *AIRPORT 11-10", "LYFT *RIDE SUN 7AM"], "source": "Chase",
+                         "transaction_date": "2026-01-01"})
+    assert list(merchant_names(rows, [{"name": "Lyft", "pattern": merchant_key("LYFT *AIRPORT 11-10")}])) == ["LYFT"] * 2
+
+
+def test_extra_spaces_in_descriptions_do_not_stop_a_match():
+    from tracker.merchants import merchant_names
+
+    rows = pd.DataFrame({"description": ["LYFT   *AIRPORT 11-10"], "source": "Chase", "transaction_date": "2026-01-01"})
+    assert list(merchant_names(rows, [{"name": "Lyft", "pattern": "LYFT *AIRPORT"}])) == ["LYFT"]

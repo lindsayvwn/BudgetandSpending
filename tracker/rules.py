@@ -269,7 +269,8 @@ def checking_order(rules: list[dict]) -> list[dict]:
 
 def patterns(rule: dict) -> list[str]:
     """A rule's patterns: its pattern split on |."""
-    return [p.strip().lower() for p in rule.get("pattern", "").split(PATTERN_SEPARATOR) if p.strip()]
+    # Runs of spaces count as one: banks pad descriptions, like "LYFT   *RIDE".
+    return [" ".join(p.split()).lower() for p in rule.get("pattern", "").split(PATTERN_SEPARATOR) if p.strip()]
 
 
 def join_patterns(texts: list[str]) -> str:
@@ -281,7 +282,7 @@ def has_amount_limit(rule: dict) -> bool:
 
 
 def _rule_mask(rule: dict, rows: pd.DataFrame) -> pd.Series:
-    description = rows["description"].fillna("").astype(str).str.strip().str.lower()
+    description = rows["description"].fillna("").astype(str).str.split().str.join(" ").str.lower()
     mask = pd.Series(not patterns(rule), index=rows.index)
     for pattern in patterns(rule):
         if rule["match"] == "exact":
