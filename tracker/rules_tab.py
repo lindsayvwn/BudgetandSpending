@@ -17,6 +17,7 @@ from .rules import (
     clean_rule,
     current_price,
     load_categories,
+    match_rules,
     load_rejected,
     load_rules,
     new_id,
@@ -30,8 +31,11 @@ def _as_date(value):
     return None if not value else date.fromisoformat(value)
 
 
+BASIC_COLUMNS = ["Name", "Match", "Pattern", "Min amount", "Max amount", "Company", "Category", "Merchant",
+                 "Matches", "Notes"]
+DETAIL_COLUMNS = ["Confirmed", "Status", "Start", "End", "Current price", "Every", "Auto-track"]
 TABLE_COLUMNS = ["id", "Confirmed", "Name", "Match", "Pattern", "Company", "Min amount", "Max amount",
-                 "Category", "Status", "Start", "End", "Current price", "Every", "Matches", "Auto-track", "Notes"]
+                 "Category", "Merchant", "Status", "Start", "End", "Current price", "Every", "Matches", "Auto-track", "Notes"]
 
 
 def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
@@ -45,6 +49,7 @@ def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
             "Min amount": r["min_amount"],
             "Max amount": r["max_amount"],
             "Category": r["category"],
+            "Merchant": r["merchant"],
             "Status": r["status"],
             "Start": _as_date(r["start"]),
             "End": _as_date(r["end"]),
@@ -97,6 +102,7 @@ def _rules_from_table(edited: pd.DataFrame, old: list[dict]) -> list[dict]:
                 "min_amount": None if _blank(row.get("Min amount")) else row["Min amount"],
                 "max_amount": None if _blank(row.get("Max amount")) else row["Max amount"],
                 "category": row.get("Category"),
+                "merchant": "" if _blank(row.get("Merchant")) else row["Merchant"],
                 "status": row.get("Status"),
                 "start": None if _blank(row.get("Start")) else row["Start"],
                 "end": None if _blank(row.get("End")) else row["End"],
@@ -169,20 +175,26 @@ HOW_IT_WORKS = """
   Made a mistake? Click Undo next to the green message, untick Confirmed in the table, or
   Restore it from Rejected suggestions.
 
-**How to use the rules table**
+**How to add a rule**
 
 1. Need a new Category? Add it under *Your categories* first. It's saved with your rules on
    your computer, not on GitHub.
-2. Add a rule in the empty last row. Pattern is the text to look for in the Description.
-   Put several, separated by commas, to match any of them: `verizon, vzwrlss`.
-3. Min amount and Max amount limit the rule to amounts between them. Set both to 19.99 to match
-   exactly $19.99.
-4. Rules with an amount are checked first, so "verizon, 19.99 to 19.99 means Mom's Wifi" wins over
-   "verizon means Phone". After that, the higher rule in the table wins.
-5. Company, Start and End are optional limits. A past End retires a subscription but keeps its
-   old charges labelled.
-6. Click **Save rules**. To delete a rule, tick the box at the left of its row and press Delete
-   first. A Category you pick by hand on the master sheet always beats a rule.
+2. Fill in *Add a rule*: what the Description looks like, and what to set. For example, when the
+   Description contains `DEPOSIT - ACH ACME`, set Category to **Paycheck** and Merchant to
+   **ACME Corp**. Paycheck rows go to the Income tab.
+3. Check the preview of matching transactions, then click **Add rule**.
+
+**How to read and change the rules table**
+
+- *When Description…* and *…this text* say which transactions a rule covers. Put several texts,
+  separated by commas, to match any of them: `verizon, vzwrlss`.
+- *Amount from* and *Amount to* limit it to amounts between them. Set both to 19.99 for exactly $19.99.
+  Rules with an amount are checked first, so "verizon, exactly 19.99 → Mom's Wifi" wins over
+  "verizon → Phone". After that, the higher rule in the table wins.
+- *Set Category to* and *Set Merchant to* are what the rule does.
+- Tick *Show subscription details* for Status, Start, End, prices and Auto-track.
+- Edit any cell and click **Save rules**. To delete a rule, tick the box at the left of its row
+  and press Delete first. A Category you pick by hand on the master sheet always beats a rule.
 """
 
 
@@ -232,8 +244,9 @@ def _show_rejected(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejec
 def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> None:
     st.subheader("Spending rules")
     st.caption(
-        "A rule gives every transaction that matches it a Category, for example Description contains "
-        "HULU means Subscription. See *How it works* below for the details."
+        "A rule says: when a transaction looks like this, set its Category (and Merchant) to that. "
+        "For example, Description contains DEPOSIT - ACH ACME means Category Paycheck, Merchant ACME Corp. "
+        "See *How it works* below for the details."
     )
     _show_message_and_undo(rules_path)
 
@@ -257,6 +270,10 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         categories |= set(master["Category"].dropna())
     categories = sorted(categories - {""}, key=str.lower)
 
+    _show_rule_builder(master, rules, rules_path, categories, companies)
+
+    st.markdown("##### Your rules")
+    details = st.toggle("Show subscription details", help="Status, Start, End, prices, how often and Auto-track")
     table = _rules_table(rules, counts)
     version = st.session_state.get("rules_editor_version", 0)
     edited = st.data_editor(
@@ -264,25 +281,33 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         hide_index=True,
         width="stretch",
         num_rows="dynamic",
-        column_order=[c for c in table.columns if c != "id"],
+        column_order=BASIC_COLUMNS + (DETAIL_COLUMNS if details else []),
         disabled=["Current price", "Matches", "Every"],
         column_config={
-            "Name": st.column_config.TextColumn(help="A label for the rule, like Hulu"),
-            "Match": st.column_config.SelectboxColumn(options=MATCH_TYPES, default="contains", required=True),
+            "Name": st.column_config.TextColumn("Rule name", help="A label for the rule, like Hulu"),
+            "Match": st.column_config.SelectboxColumn(
+                "When Description…", options=MATCH_TYPES, default="contains", required=True
+            ),
             "Pattern": st.column_config.TextColumn(
+                "…this text",
                 help="Text to look for in the Description. Separate several with commas to match any of them.",
                 required=True,
             ),
             "Company": st.column_config.SelectboxColumn(
-                options=[ANY_COMPANY] + companies, default=ANY_COMPANY, help="Only match this company"
+                "Only from", options=[ANY_COMPANY] + companies, default=ANY_COMPANY, help="Only match this company"
             ),
             "Min amount": st.column_config.NumberColumn(
-                format="%.2f", min_value=0, help="Only match amounts of at least this much (leave blank for no limit)"
+                "Amount from", format="%.2f", min_value=0,
+                help="Only match amounts of at least this much (leave blank for no limit)",
             ),
             "Max amount": st.column_config.NumberColumn(
-                format="%.2f", min_value=0, help="Only match amounts up to this much. Same as Min for an exact amount."
+                "Amount to", format="%.2f", min_value=0,
+                help="Only match amounts up to this much. Same as Amount from for an exact amount.",
             ),
-            "Category": st.column_config.SelectboxColumn(options=categories, required=True),
+            "Category": st.column_config.SelectboxColumn("Set Category to", options=categories, required=True),
+            "Merchant": st.column_config.TextColumn(
+                "Set Merchant to", help="Optional. Fills the Merchant column, like ACME Corp"
+            ),
             "Status": st.column_config.SelectboxColumn(options=STATUSES, default="Active", required=True),
             "Start": st.column_config.DateColumn(format="M/D/YYYY", help="Only match on or after this date"),
             "End": st.column_config.DateColumn(
@@ -384,6 +409,98 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                     "Incoming": st.column_config.NumberColumn(format="accounting"),
                 },
             )
+
+
+AMOUNT_CHOICES = ["any amount", "exactly", "between"]
+CATEGORY_HINTS = {"paycheck": "Paycheck rows go to the Income tab."}
+
+
+def _pick_description() -> None:
+    picked = st.session_state.get("new_rule_pick")
+    if picked:
+        st.session_state["new_rule_text"] = picked
+
+
+def _show_rule_builder(
+    master: pd.DataFrame | None, rules: list[dict], rules_path: Path, categories: list[str], companies: list[str]
+) -> None:
+    """A step-by-step form for one new rule, with a preview of what it matches."""
+    with st.container(border=True):
+        st.markdown("##### Add a rule")
+        if master is not None:
+            descriptions = sorted(master["Description"].dropna().astype(str).unique(), key=str.lower)
+            st.selectbox(
+                "Start from a description in your transactions (optional)",
+                descriptions,
+                index=None,
+                placeholder="Type to search, like DEPOSIT - ACH",
+                key="new_rule_pick",
+                on_change=_pick_description,
+                help="Copies the description into the box below, where you can shorten it",
+            )
+        row = st.columns([2, 4, 2])
+        match = row[0].selectbox("When the Description", MATCH_TYPES, key="new_rule_match")
+        text = row[1].text_input(
+            "this text",
+            key="new_rule_text",
+            placeholder="DEPOSIT - ACH ACME",
+            help="Shorten it to the part that stays the same each time. Separate several with commas.",
+        )
+        company = row[2].selectbox("from", [ANY_COMPANY] + companies, key="new_rule_company")
+
+        row = st.columns([2, 2, 2])
+        amount_kind = row[0].selectbox("and the amount is", AMOUNT_CHOICES, key="new_rule_amount_kind")
+        low = high = None
+        if amount_kind == "exactly":
+            low = high = row[1].number_input("Amount", min_value=0.0, step=1.0, format="%.2f", key="new_rule_exact")
+        elif amount_kind == "between":
+            low = row[1].number_input("From", min_value=0.0, step=1.0, format="%.2f", key="new_rule_low")
+            high = row[2].number_input("To", min_value=0.0, step=1.0, format="%.2f", key="new_rule_high")
+
+        row = st.columns([2, 2, 2])
+        category = row[0].selectbox(
+            "then set Category to", categories, index=None, placeholder="Pick one, like Paycheck", key="new_rule_category"
+        )
+        merchant = row[1].text_input("and Merchant to (optional)", placeholder="ACME Corp", key="new_rule_merchant")
+        name = row[2].text_input("Rule name (optional)", placeholder=merchant or text or "ACME paycheck", key="new_rule_name")
+        if category and category.lower() in CATEGORY_HINTS:
+            st.caption(CATEGORY_HINTS[category.lower()])
+
+        rule = clean_rule(
+            {
+                "name": name or merchant or text,
+                "match": match,
+                "pattern": text,
+                "company": "" if company == ANY_COMPANY else company,
+                "min_amount": low,
+                "max_amount": high,
+                "category": category or "",
+                "merchant": merchant,
+            }
+        )
+        if text.strip() and master is not None:
+            rows = master.rename(columns={"Description": "description", "Company": "source", "Date": "transaction_date"})
+            rows["amount"] = rows["Outgoing"].fillna(rows["Incoming"])
+            hits = master[match_rules(rows, [{**rule, "category": rule["category"] or "x"}]) != ""]
+            st.caption(f"This rule matches **{len(hits)}** transaction(s) on the master sheet.")
+            if len(hits):
+                st.dataframe(
+                    hits[["Date", "Company", "Description", "Outgoing", "Incoming", "Category", "Merchant"]].head(50),
+                    hide_index=True,
+                    width="stretch",
+                    height=min(38 + 35 * len(hits), 250),
+                    column_config={
+                        "Date": st.column_config.DateColumn(format="M/D/YYYY"),
+                        "Outgoing": st.column_config.NumberColumn(format="accounting"),
+                        "Incoming": st.column_config.NumberColumn(format="accounting"),
+                    },
+                )
+        ready = bool(text.strip()) and bool(category)
+        if st.button("Add rule", type="primary", disabled=not ready, help=None if ready else "Fill in the text and a Category"):
+            for key in ("new_rule_pick", "new_rule_text", "new_rule_merchant", "new_rule_name", "new_rule_category"):
+                st.session_state.pop(key, None)
+            # New rules go first, so they win over older ones that match the same rows.
+            _save_and_reload([rule] + rules, rules_path, f"Added the rule {rule['name']}.")
 
 
 def _show_review(rules: list[dict], rules_path: Path, rejected: list[str]) -> None:

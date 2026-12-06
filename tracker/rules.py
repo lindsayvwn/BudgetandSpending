@@ -13,6 +13,8 @@ Each rule has:
   Incoming, as a positive number). Set both to 19.99 to match exactly 19.99.
 * company: only match rows from this Company, or "" for any company.
 * category: the Category a matching transaction gets.
+* merchant: optional; fills the Merchant column of matching transactions,
+  like "ACME Corp" for "DEPOSIT - ACH ACME PAYROLL".
 * status: "Active", "Price changed" or "Retired". A label for you; the
   dates below decide which transactions the rule applies to.
 * start / end: optional ISO dates. The rule only applies to transactions on
@@ -57,6 +59,7 @@ _FIELDS = {
     "pattern": "",
     "company": "",
     "category": "",
+    "merchant": "",
     "status": "Active",
     "min_amount": None,
     "max_amount": None,
@@ -91,7 +94,7 @@ def new_id() -> str:
 def clean_rule(rule: dict) -> dict:
     """Fill in missing fields and tidy values, so every rule has the same shape."""
     out = {key: rule.get(key, default) for key, default in _FIELDS.items()}
-    for key in ("id", "name", "pattern", "company", "category", "notes", "detected_key", "frequency"):
+    for key in ("id", "name", "pattern", "company", "category", "merchant", "notes", "detected_key", "frequency"):
         value = out[key]
         out[key] = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
     if not out["id"]:
@@ -256,8 +259,13 @@ def match_rules(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
     return matched
 
 
+def rule_field(rows: pd.DataFrame, rules: list[dict] | None, field: str) -> pd.Series:
+    """A field ("category", "merchant") of the rule matching each row, or "" when none does."""
+    rules = [clean_rule(r) for r in rules or []]
+    by_id = {r["id"]: r[field] for r in rules}
+    return match_rules(rows, rules).map(lambda rid: by_id.get(rid, ""))
+
+
 def rule_categories(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
     """The Category each row gets from the rules, or "" when no rule matches."""
-    rules = [clean_rule(r) for r in rules or []]
-    by_id = {r["id"]: r["category"] for r in rules}
-    return match_rules(rows, rules).map(lambda rid: by_id.get(rid, ""))
+    return rule_field(rows, rules, "category")

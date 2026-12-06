@@ -63,6 +63,14 @@ rules never get committed.
 
 ## Spending rules
 
+The quickest way to make a rule is the **Add a rule** box on the Spending
+Rules tab: pick (or type) what the Description looks like, optionally limit
+the amount or company, then choose the Category and, if you like, the
+Merchant to set. A preview lists the matching transactions before you click
+**Add rule**. For example, Description contains `DEPOSIT - ACH ACME` sets
+Category **Paycheck** (so the rows move to the Income tab) and Merchant
+**ACME Corp**.
+
 The **Spending Rules** tab lets you set a Category automatically, for example
 "Description contains HULU means Subscription" or "Description contains SHELL
 means Gas". Rules are saved in `data/rules.json` and applied every time you
