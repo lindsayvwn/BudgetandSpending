@@ -75,10 +75,37 @@ and `data/companies.json` holds the companies you added in the sidebar.
 The `data/` folder is in `.gitignore`, so your transactions, spending rules,
 merchants and companies never get committed.
 
+## Insights
+
+The app has three pages, **Data**, **Insights** and **Rules & merchants**,
+picked at the top. **Data** is the master sheet (Expenditure, Income, Credit
+Card Payments and Master tabs).
+
+**Insights** turns the master sheet into a dashboard. At the top, pick
+**Spending** or **Paychecks**, and **All Time** or **By Year** (then the year).
+
+* **Spending** opens with a summary card: total spent, average per month, the
+  change from the year before, paychecks in, money left over, savings rate,
+  number of transactions, largest category, top merchant, biggest purchase
+  and priciest month. Below it: spending by year or by month (with the
+  average as a dashed line), *Where the money went* by category (click a
+  category to see its monthly trend, top merchants and transactions), top
+  merchants, paychecks vs spending by month, and a category table like an
+  Excel pivot table.
+* **Paychecks** shows take-home pay: total, latest (and the change from the
+  one before), highest and average paycheck, each paycheck over time (or
+  totals by month or year), paychecks vs spending, and a list of every
+  paycheck.
+
+Spending is the Expenditure tab: Outgoing, less refunds on card rows. Money
+coming into the bank on that tab (transfers, Venmo) is not counted as a
+refund, and credit card payments are left out so nothing counts twice.
+Paychecks are the Income tab rows (Classification PAYCHECK or Category
+Paycheck).
+
 ## Rules & merchants
 
-The app has two pages, **Spending** and **Rules & merchants**, picked at the
-top. Only the page you're on is drawn, so clicks stay quick. After you save
+Only the page you're on is drawn, so clicks stay quick. After you save
 something the page stays where you were scrolled, and the green message also
 pops up in the corner so you see it without scrolling up.
 
