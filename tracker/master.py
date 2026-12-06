@@ -9,6 +9,10 @@ Two files live in the data/ folder:
   Date Character, Company, Description, Outgoing, Incoming, Remuneration,
   Category, Merchant, Notes, Balance, Classification. It is rebuilt from the raw file after every upload or edit, so make
   category and note changes in the app rather than in the CSV itself.
+
+A third file, rules.json, holds your spending rules (see rules.py). Category
+on the master sheet is your hand-picked category if you chose one, otherwise
+the first matching rule's category, otherwise the statement's own category.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from .importers import BANK_SOURCE, RAW_COLUMNS
+from .rules import default_rules_path, load_rules, match_rules, rule_categories
 from .spending import match_credits_to_sales
 
 # Card rows that make it onto the master sheet (see spending.py for the rules).
@@ -85,8 +90,18 @@ def master_rows(raw: pd.DataFrame) -> pd.DataFrame:
     return checked[keep]
 
 
-def build_master(raw: pd.DataFrame) -> pd.DataFrame:
-    """Build the master sheet. The index is each row's id, for saving edits."""
+def automatic_category(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
+    """The Category a row gets without a hand-picked one: a rule's, else the statement's."""
+    from_rule = rule_categories(rows, rules)
+    return from_rule.where(from_rule != "", rows["category"].fillna("").astype(str))
+
+
+def build_master(raw: pd.DataFrame, rules: list[dict] | None = None, with_rule: bool = False) -> pd.DataFrame:
+    """Build the master sheet. The index is each row's id, for saving edits.
+
+    With `with_rule`, a last column "Rule" holds the id of the rule that set
+    each row's Category ("" when none did). It is for the app, not the file.
+    """
     rows = master_rows(raw)
     dates = pd.to_datetime(rows["transaction_date"])
     override = rows["category_override"].fillna("").astype(str).str.strip()
@@ -103,28 +118,51 @@ def build_master(raw: pd.DataFrame) -> pd.DataFrame:
             "Outgoing": outgoing.round(2),
             "Incoming": incoming.round(2),
             "Remuneration": "",
-            "Category": override.where(override != "", rows["category"]),
+            "Category": override.where(override != "", automatic_category(rows, rules)),
             "Merchant": "",
             "Notes": rows["notes"].fillna(""),
             "Balance": pd.to_numeric(rows["balance"].replace("", None), errors="coerce"),
             "Classification": rows["classification"].fillna(""),
         }
     )
+    columns = list(MASTER_COLUMNS)
+    if with_rule:
+        matched = match_rules(rows, rules)
+        master["Rule"] = matched.where(override == "", "").values
+        columns.append("Rule")
     master.index = rows["id"].values
     master.index.name = "id"
-    return master.sort_values("Date", ascending=False, kind="stable")[MASTER_COLUMNS]
+    return master.sort_values("Date", ascending=False, kind="stable")[columns]
 
 
-def _save(raw: pd.DataFrame, raw_path: Path, master_path: Path) -> None:
+def _rules_for(raw_path: Path, rules_path: Path | None) -> list[dict]:
+    return load_rules(rules_path if rules_path is not None else default_rules_path(raw_path))
+
+
+def _save(raw: pd.DataFrame, raw_path: Path, master_path: Path, rules: list[dict]) -> None:
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     raw.sort_values(["transaction_date", "source"], ascending=[False, True]).to_csv(raw_path, index=False)
-    build_master(raw).to_csv(master_path, index=False)
+    build_master(raw, rules).to_csv(master_path, index=False)
+
+
+def rebuild_master(
+    raw_path: Path = DEFAULT_RAW_PATH,
+    master_path: Path = DEFAULT_MASTER_PATH,
+    rules_path: Path | None = None,
+) -> None:
+    """Rewrite the master file with the current rules (after rules change)."""
+    raw_path, master_path = Path(raw_path), Path(master_path)
+    raw = load_raw(raw_path, master_path)
+    if raw.empty:
+        return
+    _save(raw, raw_path, master_path, _rules_for(raw_path, rules_path))
 
 
 def add_to_master(
     new_rows: pd.DataFrame,
     raw_path: Path = DEFAULT_RAW_PATH,
     master_path: Path = DEFAULT_MASTER_PATH,
+    rules_path: Path | None = None,
 ) -> tuple[int, int]:
     """Add a statement's rows, skipping any already stored.
 
@@ -136,7 +174,7 @@ def add_to_master(
     for col in EDIT_COLUMNS:
         fresh[col] = ""
     combined = pd.concat([raw, fresh], ignore_index=True) if len(raw) else fresh[STORE_COLUMNS]
-    _save(combined, raw_path, master_path)
+    _save(combined, raw_path, master_path, _rules_for(raw_path, rules_path))
     return len(fresh), len(new_rows) - len(fresh)
 
 
@@ -144,18 +182,21 @@ def save_edits(
     edited_master: pd.DataFrame,
     raw_path: Path = DEFAULT_RAW_PATH,
     master_path: Path = DEFAULT_MASTER_PATH,
+    rules_path: Path | None = None,
 ) -> None:
     """Store Category and Notes changes made to the spending sheet.
 
     `edited_master` is a build_master() result (indexed by id) after edits.
-    A Category equal to the statement's own category clears the override.
+    A Category equal to the one the row would get anyway (from a rule, or the
+    statement) clears the override, so later rule changes still reach it.
     """
     raw_path, master_path = Path(raw_path), Path(master_path)
+    rules = _rules_for(raw_path, rules_path)
     raw = load_raw(raw_path, master_path).set_index("id")
     ids = [i for i in edited_master.index if i in raw.index]
     edits = edited_master.loc[ids]
     category = edits["Category"].fillna("").astype(str).str.strip()
-    statement_category = raw.loc[ids, "category"].astype(str)
-    raw.loc[ids, "category_override"] = category.where(category != statement_category, "").values
+    automatic = automatic_category(raw.loc[ids].reset_index(), rules).values
+    raw.loc[ids, "category_override"] = category.where(category.values != automatic, "").values
     raw.loc[ids, "notes"] = edits["Notes"].fillna("").astype(str).values
-    _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path)
+    _save(raw.reset_index()[STORE_COLUMNS], raw_path, master_path, rules)

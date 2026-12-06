@@ -1,0 +1,182 @@
+"""Spending rules: your own "description matches X, so Category is Y" rules.
+
+Rules are saved in data/rules.json, next to your transactions. The data/
+folder is in .gitignore, so your rules stay on your computer.
+
+Each rule has:
+
+* name: a label, like "Hulu".
+* match / pattern: how the Description is checked ("contains",
+  "starts with" or "exact"), ignoring upper and lower case.
+* company: only match rows from this Company, or "" for any company.
+* category: the Category a matching transaction gets.
+* status: "Active", "Price changed" or "Retired". A label for you; the
+  dates below decide which transactions the rule applies to.
+* start / end: optional ISO dates. The rule only applies to transactions on
+  or between them, so a retired subscription still labels its old charges.
+* price_history: a list of {"date", "amount"}, oldest first, so a price
+  increase like $14.99 then $17.99 from December 2025 is kept.
+* notes: anything you want to remember.
+
+The first rule in the list that matches a transaction wins. A Category you
+pick by hand on the master sheet always beats a rule.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+RULES_FILE_NAME = "rules.json"
+MATCH_TYPES = ["contains", "starts with", "exact"]
+STATUSES = ["Active", "Price changed", "Retired"]
+
+_FIELDS = {
+    "id": "",
+    "name": "",
+    "match": "contains",
+    "pattern": "",
+    "company": "",
+    "category": "",
+    "status": "Active",
+    "start": None,
+    "end": None,
+    "price_history": [],
+    "notes": "",
+}
+
+
+def _iso(value) -> str | None:
+    """A date-like value as "YYYY-MM-DD", or None when blank."""
+    if value is None or value == "":
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return pd.Timestamp(value).date().isoformat()
+
+
+def new_id() -> str:
+    return "r_" + uuid.uuid4().hex[:8]
+
+
+def clean_rule(rule: dict) -> dict:
+    """Fill in missing fields and tidy values, so every rule has the same shape."""
+    out = {key: rule.get(key, default) for key, default in _FIELDS.items()}
+    for key in ("id", "name", "pattern", "company", "category", "notes"):
+        value = out[key]
+        out[key] = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
+    if not out["id"]:
+        out["id"] = new_id()
+    if out["match"] not in MATCH_TYPES:
+        out["match"] = "contains"
+    if out["status"] not in STATUSES:
+        out["status"] = "Active"
+    out["start"], out["end"] = _iso(out["start"]), _iso(out["end"])
+    history = []
+    for entry in out["price_history"] or []:
+        when, amount = _iso(entry.get("date")), entry.get("amount")
+        if when is None or amount is None or pd.isna(amount):
+            continue
+        history.append({"date": when, "amount": round(float(amount), 2)})
+    out["price_history"] = sorted(history, key=lambda e: e["date"])
+    return out
+
+
+def default_rules_path(raw_path: Path) -> Path:
+    """Rules sit in the same folder as the transactions file."""
+    return Path(raw_path).parent / RULES_FILE_NAME
+
+
+def load_rules(path: Path) -> list[dict]:
+    path = Path(path)
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    rules = data.get("rules", []) if isinstance(data, dict) else data
+    return [clean_rule(r) for r in rules]
+
+
+def save_rules(rules: list[dict], path: Path) -> None:
+    """Write the rules file. Written to a temp file first so a crash can't leave half a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "rules": [clean_rule(r) for r in rules]}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def current_price(rule: dict) -> float | None:
+    history = rule.get("price_history") or []
+    return history[-1]["amount"] if history else None
+
+
+def add_price(rule: dict, when, amount: float) -> dict:
+    """Record a new price from `when` on. Marks the rule "Price changed" when it differs."""
+    rule = clean_rule(rule)
+    when = _iso(when) or date.today().isoformat()
+    amount = round(float(amount), 2)
+    history = [e for e in rule["price_history"] if e["date"] != when]
+    previous = [e for e in history if e["date"] < when]
+    history.append({"date": when, "amount": amount})
+    rule["price_history"] = sorted(history, key=lambda e: e["date"])
+    if previous and previous[-1]["amount"] != amount and rule["status"] == "Active":
+        rule["status"] = "Price changed"
+    return rule
+
+
+def is_usable(rule: dict) -> bool:
+    return bool(rule.get("pattern")) and bool(rule.get("category"))
+
+
+def _rule_mask(rule: dict, rows: pd.DataFrame) -> pd.Series:
+    description = rows["description"].fillna("").astype(str).str.strip().str.lower()
+    pattern = rule["pattern"].lower()
+    if rule["match"] == "exact":
+        mask = description == pattern
+    elif rule["match"] == "starts with":
+        mask = description.str.startswith(pattern)
+    else:
+        mask = description.str.contains(pattern, regex=False)
+    if rule["company"]:
+        mask &= rows["source"].fillna("").astype(str).str.lower() == rule["company"].lower()
+    dates = pd.to_datetime(rows["transaction_date"])
+    if rule["start"]:
+        mask &= dates >= pd.Timestamp(rule["start"])
+    if rule["end"]:
+        mask &= dates <= pd.Timestamp(rule["end"])
+    return mask
+
+
+def match_rules(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
+    """The id of the first rule matching each row, or "" when none does.
+
+    `rows` needs the raw columns description, source and transaction_date.
+    """
+    matched = pd.Series("", index=rows.index, dtype=object)
+    if rows.empty:
+        return matched
+    for rule in rules or []:
+        rule = clean_rule(rule)
+        if not is_usable(rule):
+            continue
+        open_rows = matched == ""
+        if not open_rows.any():
+            break
+        matched[open_rows & _rule_mask(rule, rows)] = rule["id"]
+    return matched
+
+
+def rule_categories(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
+    """The Category each row gets from the rules, or "" when no rule matches."""
+    rules = [clean_rule(r) for r in rules or []]
+    by_id = {r["id"]: r["category"] for r in rules}
+    return match_rules(rows, rules).map(lambda rid: by_id.get(rid, ""))

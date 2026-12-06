@@ -58,7 +58,31 @@ rather than editing the CSV in Excel.
 
 The extra categories you can choose live in `tracker/categories.py`.
 
-The `data/` folder is in `.gitignore`, so your transactions never get committed.
+The `data/` folder is in `.gitignore`, so your transactions and your spending
+rules never get committed.
+
+## Spending rules
+
+The **Spending Rules** tab lets you set a Category automatically, for example
+"Description contains HULU means Subscription" or "Description contains SHELL
+means Gas". Rules are saved in `data/rules.json` and applied every time you
+open the app, after every upload, and whenever you save a rule.
+
+* **Match** is `contains`, `starts with` or `exact`. Upper and lower case don't matter.
+* **Company** limits a rule to one company, or `Any`.
+* **Start** and **End** limit a rule to transactions on or between those
+  dates. Giving a rule an End date that has passed marks it **Retired**, and its
+  older charges keep the rule's Category.
+* **Status** is `Active`, `Price changed` or `Retired`, and you can change it yourself.
+* **Price history**: pick a rule under *Price history and matches* and add a
+  row each time the price changes, for example 14.99 from 1/1/2024 and 17.99
+  from 12/1/2025. The rule's status turns to `Price changed` and **Current
+  price** shows the latest one. The same section lists every transaction the rule sets.
+* Rules are checked top to bottom and the first match wins.
+* A Category you pick by hand on the master sheet always beats a rule. The
+  master sheet's **Rule** column shows which rule set each Category.
+
+To delete a rule, tick the box at the left of its row, press Delete, then **Save rules**.
 
 Try it with `sample_data/amazon_sample.csv` and `sample_data/bank_account_sample.csv`.
 

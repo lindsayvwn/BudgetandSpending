@@ -9,8 +9,20 @@ import streamlit as st
 
 from tracker.categories import PRESET_CATEGORIES
 from tracker.importers import IMPORTERS
-from tracker.master import DEFAULT_MASTER_PATH, add_to_master, build_master, load_raw, save_edits
+from tracker.master import (
+    DEFAULT_MASTER_PATH,
+    DEFAULT_RAW_PATH,
+    add_to_master,
+    build_master,
+    load_raw,
+    rebuild_master,
+    save_edits,
+)
+from tracker.rules import default_rules_path, load_rules
+from tracker.rules_tab import show_rules_tab
 from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
+
+RULES_PATH = default_rules_path(DEFAULT_RAW_PATH)
 
 BAR_COLOR = "#257de0"
 
@@ -34,84 +46,105 @@ with st.sidebar:
                 msg += f" Skipped {skipped} already in the master file."
             st.success(msg)
     st.caption(f"Master file: `{DEFAULT_MASTER_PATH}`")
+    st.caption(f"Rules file: `{RULES_PATH}`")
+
+# Apply the saved rules to the master file once each time the app is opened.
+if "rules_applied" not in st.session_state:
+    rebuild_master()
+    st.session_state["rules_applied"] = True
 
 raw = load_raw()
-if raw.empty:
-    st.info("Upload a statement CSV in the sidebar to get started.")
-    st.stop()
+rules = load_rules(RULES_PATH)
+spending_tab, rules_tab = st.tabs(["Spending", "Spending Rules"])
 
-# --- Spending over time ----------------------------------------------------
-chart_slot = st.container()
-period = st.radio("Group by", ["Year", "Month"], horizontal=True, label_visibility="collapsed")
+with rules_tab:
+    show_rules_tab(raw, rules, RULES_PATH)
 
-if period == "Year":
-    totals = spending_by_year(raw)
-    totals["period"] = totals["year"].astype(str)
-    title = "Spending by calendar year"
-else:
-    totals = spending_by_month(raw)
-    totals["period"] = totals["date_character"]
-    title = "Spending by month"
-totals["label"] = totals["spent"].map(lambda v: f"${v:,.2f}")
+with spending_tab:
+    if raw.empty:
+        st.info("Upload a statement CSV in the sidebar to get started.")
+        st.stop()
 
-base = alt.Chart(totals).encode(
-    x=alt.X("period:N", title=None, sort=None, axis=alt.Axis(labelAngle=0 if period == "Year" else -45)),
-    y=alt.Y("spent:Q", title="Spent ($)", axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.4)),
-)
-bar_width = {"size": 48} if period == "Year" else {}
-bars = base.mark_bar(color=BAR_COLOR, cornerRadiusTopLeft=4, cornerRadiusTopRight=4, **bar_width).encode(
-    tooltip=[alt.Tooltip("period:N", title=period), alt.Tooltip("label:N", title="Spent")]
-)
-chart = bars
-if len(totals) <= 12:  # value labels only while they fit; hover shows them otherwise
-    chart = bars + base.mark_text(dy=-8, color="gray").encode(text="label:N")
+    # --- Spending over time ----------------------------------------------------
+    chart_slot = st.container()
+    period = st.radio("Group by", ["Year", "Month"], horizontal=True, label_visibility="collapsed")
 
-with chart_slot:
-    st.subheader(title)
-    st.altair_chart(chart.properties(height=360), width="stretch")
+    if period == "Year":
+        totals = spending_by_year(raw)
+        totals["period"] = totals["year"].astype(str)
+        title = "Spending by calendar year"
+    else:
+        totals = spending_by_month(raw)
+        totals["period"] = totals["date_character"]
+        title = "Spending by month"
+    totals["label"] = totals["spent"].map(lambda v: f"${v:,.2f}")
 
-with st.expander("Table view"):
-    st.dataframe(
-        totals[["period", "spent"]].rename(columns={"period": period, "spent": "Spent ($)"}),
-        hide_index=True,
+    base = alt.Chart(totals).encode(
+        x=alt.X("period:N", title=None, sort=None, axis=alt.Axis(labelAngle=0 if period == "Year" else -45)),
+        y=alt.Y("spent:Q", title="Spent ($)", axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.4)),
     )
+    bar_width = {"size": 48} if period == "Year" else {}
+    bars = base.mark_bar(color=BAR_COLOR, cornerRadiusTopLeft=4, cornerRadiusTopRight=4, **bar_width).encode(
+        tooltip=[alt.Tooltip("period:N", title=period), alt.Tooltip("label:N", title="Spent")]
+    )
+    chart = bars
+    if len(totals) <= 12:  # value labels only while they fit; hover shows them otherwise
+        chart = bars + base.mark_text(dy=-8, color="gray").encode(text="label:N")
 
-# --- Master sheet ---------------------------------------------------------
-st.subheader("Master sheet")
-st.caption("Change a Category or add Notes, then click Save changes.")
-master = build_master(raw)
-category_choices = sorted(set(PRESET_CATEGORIES) | set(master["Category"].dropna()) - {""})
-edited = st.data_editor(
-    master,
-    hide_index=True,
-    width="stretch",
-    height=420,
-    column_order=[c for c in master.columns if c != "Date Character"],
-    disabled=[c for c in master.columns if c not in ("Category", "Notes")],
-    column_config={
-        "Date": st.column_config.DateColumn(format="M/D/YYYY"),
-        "Outgoing": st.column_config.NumberColumn(format="accounting"),
-        "Incoming": st.column_config.NumberColumn(format="accounting"),
-        "Balance": st.column_config.NumberColumn(format="accounting"),
-        "Category": st.column_config.SelectboxColumn(options=category_choices),
-        "Notes": st.column_config.TextColumn(width="medium"),
-    },
-    key="master_editor",
-)
-if st.button("Save changes"):
-    save_edits(edited)
-    st.success("Saved.")
-    st.rerun()
+    with chart_slot:
+        st.subheader(title)
+        st.altair_chart(chart.properties(height=360), width="stretch")
 
-# --- How each row was counted ---------------------------------------------
-with st.expander("How each transaction was counted"):
+    with st.expander("Table view"):
+        st.dataframe(
+            totals[["period", "spent"]].rename(columns={"period": period, "spent": "Spent ($)"}),
+            hide_index=True,
+        )
+
+    # --- Master sheet ---------------------------------------------------------
+    st.subheader("Master sheet")
     st.caption(
-        "A Payment or Return that exactly matches an earlier Sale cancels it. "
-        "Payments with no matching Sale are treated as bill payments and ignored."
+        "Change a Category or add Notes, then click Save changes. "
+        "A Category you pick here beats any spending rule."
     )
-    detail = match_credits_to_sales(raw)
-    st.dataframe(
-        detail[["transaction_date", "description", "type", "amount", "status", "source"]],
+    master = build_master(raw, rules, with_rule=True)
+    rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
+    master["Rule"] = master["Rule"].map(lambda rid: rule_names.get(rid, ""))
+    category_choices = sorted(
+        (set(PRESET_CATEGORIES) | set(master["Category"].dropna()) | {r["category"] for r in rules}) - {""}
+    )
+    edited = st.data_editor(
+        master,
         hide_index=True,
         width="stretch",
+        height=420,
+        column_order=[c for c in master.columns if c != "Date Character"],
+        disabled=[c for c in master.columns if c not in ("Category", "Notes")],
+        column_config={
+            "Date": st.column_config.DateColumn(format="M/D/YYYY"),
+            "Outgoing": st.column_config.NumberColumn(format="accounting"),
+            "Incoming": st.column_config.NumberColumn(format="accounting"),
+            "Balance": st.column_config.NumberColumn(format="accounting"),
+            "Category": st.column_config.SelectboxColumn(options=category_choices),
+            "Notes": st.column_config.TextColumn(width="medium"),
+            "Rule": st.column_config.TextColumn(help="The spending rule that set this Category"),
+        },
+        key="master_editor",
     )
+    if st.button("Save changes"):
+        save_edits(edited)
+        st.success("Saved.")
+        st.rerun()
+
+    # --- How each row was counted ---------------------------------------------
+    with st.expander("How each transaction was counted"):
+        st.caption(
+            "A Payment or Return that exactly matches an earlier Sale cancels it. "
+            "Payments with no matching Sale are treated as bill payments and ignored."
+        )
+        detail = match_credits_to_sales(raw)
+        st.dataframe(
+            detail[["transaction_date", "description", "type", "amount", "status", "source"]],
+            hide_index=True,
+            width="stretch",
+        )
