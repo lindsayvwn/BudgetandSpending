@@ -17,6 +17,13 @@ Each rule has:
 * price_history: a list of {"date", "amount"}, oldest first, so a price
   increase like $14.99 then $17.99 from December 2025 is kept.
 * notes: anything you want to remember.
+* source: "manual" for rules you add, "detected" for subscriptions the app
+  found (see detect.py). confirmed is False until you confirm a found one.
+  track lets the app keep a found rule's prices and status up to date.
+  detected_key and frequency describe what was found.
+
+The file also keeps a "rejected" list of found subscriptions you said no to,
+so they are not suggested again.
 
 The first rule in the list that matches a transaction wins. A Category you
 pick by hand on the master sheet always beats a rule.
@@ -48,6 +55,11 @@ _FIELDS = {
     "end": None,
     "price_history": [],
     "notes": "",
+    "source": "manual",
+    "confirmed": True,
+    "track": False,
+    "detected_key": "",
+    "frequency": "",
 }
 
 
@@ -70,7 +82,7 @@ def new_id() -> str:
 def clean_rule(rule: dict) -> dict:
     """Fill in missing fields and tidy values, so every rule has the same shape."""
     out = {key: rule.get(key, default) for key, default in _FIELDS.items()}
-    for key in ("id", "name", "pattern", "company", "category", "notes"):
+    for key in ("id", "name", "pattern", "company", "category", "notes", "detected_key", "frequency"):
         value = out[key]
         out[key] = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
     if not out["id"]:
@@ -79,6 +91,10 @@ def clean_rule(rule: dict) -> dict:
         out["match"] = "contains"
     if out["status"] not in STATUSES:
         out["status"] = "Active"
+    if out["source"] not in ("manual", "detected"):
+        out["source"] = "manual"
+    out["confirmed"] = bool(out["confirmed"]) if out["confirmed"] is not None else True
+    out["track"] = bool(out["track"]) if out["track"] is not None else False
     out["start"], out["end"] = _iso(out["start"]), _iso(out["end"])
     history = []
     for entry in out["price_history"] or []:
@@ -95,20 +111,37 @@ def default_rules_path(raw_path: Path) -> Path:
     return Path(raw_path).parent / RULES_FILE_NAME
 
 
-def load_rules(path: Path) -> list[dict]:
+def _read_file(path: Path) -> dict:
     path = Path(path)
     if not path.exists():
-        return []
+        return {}
     data = json.loads(path.read_text(encoding="utf-8") or "{}")
-    rules = data.get("rules", []) if isinstance(data, dict) else data
-    return [clean_rule(r) for r in rules]
+    return data if isinstance(data, dict) else {"rules": data}
 
 
-def save_rules(rules: list[dict], path: Path) -> None:
-    """Write the rules file. Written to a temp file first so a crash can't leave half a file."""
+def load_rules(path: Path) -> list[dict]:
+    return [clean_rule(r) for r in _read_file(path).get("rules", [])]
+
+
+def load_rejected(path: Path) -> list[str]:
+    """Keys of found subscriptions you rejected."""
+    return [str(k) for k in _read_file(path).get("rejected", [])]
+
+
+def save_rules(rules: list[dict], path: Path, rejected: list[str] | None = None) -> None:
+    """Write the rules file. Written to a temp file first so a crash can't leave half a file.
+
+    `rejected` replaces the rejected list; leave it out to keep the current one.
+    """
     path = Path(path)
+    if rejected is None:
+        rejected = load_rejected(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": 1, "rules": [clean_rule(r) for r in rules]}
+    payload = {
+        "version": 1,
+        "rules": [clean_rule(r) for r in rules],
+        "rejected": sorted(set(rejected)),
+    }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(tmp, path)
