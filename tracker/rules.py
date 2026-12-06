@@ -7,7 +7,10 @@ Each rule has:
 
 * name: a label, like "Hulu".
 * match / pattern: how the Description is checked ("contains",
-  "starts with" or "exact"), ignoring upper and lower case.
+  "starts with" or "exact"), ignoring upper and lower case. Separate several
+  patterns with commas to match any of them, like "verizon, vzwrlss".
+* min_amount / max_amount: optional limits on the amount (Outgoing or
+  Incoming, as a positive number). Set both to 19.99 to match exactly 19.99.
 * company: only match rows from this Company, or "" for any company.
 * category: the Category a matching transaction gets.
 * status: "Active", "Price changed" or "Retired". A label for you; the
@@ -25,8 +28,12 @@ Each rule has:
 The file also keeps a "rejected" list of found subscriptions you said no to,
 so they are not suggested again.
 
-The first rule in the list that matches a transaction wins. A Category you
-pick by hand on the master sheet always beats a rule.
+Rules with an amount limit are checked before rules without one, so
+"Verizon and 19.99 means Mom's Wifi" wins over "Verizon means Phone".
+Otherwise the first rule in the list that matches a transaction wins. A
+Category you pick by hand on the master sheet always beats a rule.
+
+The file also keeps "categories", the extra Category choices you added.
 """
 
 from __future__ import annotations
@@ -51,6 +58,8 @@ _FIELDS = {
     "company": "",
     "category": "",
     "status": "Active",
+    "min_amount": None,
+    "max_amount": None,
     "start": None,
     "end": None,
     "price_history": [],
@@ -96,6 +105,12 @@ def clean_rule(rule: dict) -> dict:
     out["confirmed"] = bool(out["confirmed"]) if out["confirmed"] is not None else True
     out["track"] = bool(out["track"]) if out["track"] is not None else False
     out["start"], out["end"] = _iso(out["start"]), _iso(out["end"])
+    for key in ("min_amount", "max_amount"):
+        value = out[key]
+        try:
+            out[key] = None if value is None or value == "" or pd.isna(value) else round(abs(float(value)), 2)
+        except (TypeError, ValueError):
+            out[key] = None
     history = []
     for entry in out["price_history"] or []:
         when, amount = _iso(entry.get("date")), entry.get("amount")
@@ -128,19 +143,32 @@ def load_rejected(path: Path) -> list[str]:
     return [str(k) for k in _read_file(path).get("rejected", [])]
 
 
-def save_rules(rules: list[dict], path: Path, rejected: list[str] | None = None) -> None:
+def load_categories(path: Path) -> list[str]:
+    """Category choices you added yourself."""
+    return [str(c) for c in _read_file(path).get("categories", [])]
+
+
+def save_rules(
+    rules: list[dict],
+    path: Path,
+    rejected: list[str] | None = None,
+    categories: list[str] | None = None,
+) -> None:
     """Write the rules file. Written to a temp file first so a crash can't leave half a file.
 
-    `rejected` replaces the rejected list; leave it out to keep the current one.
+    `rejected` and `categories` replace those lists; leave them out to keep the current ones.
     """
     path = Path(path)
     if rejected is None:
         rejected = load_rejected(path)
+    if categories is None:
+        categories = load_categories(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": 1,
         "rules": [clean_rule(r) for r in rules],
         "rejected": sorted(set(rejected)),
+        "categories": sorted({c.strip() for c in categories if c and c.strip()}, key=str.lower),
     }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -167,18 +195,39 @@ def add_price(rule: dict, when, amount: float) -> dict:
 
 
 def is_usable(rule: dict) -> bool:
-    return bool(rule.get("pattern")) and bool(rule.get("category"))
+    return bool(patterns(rule)) and bool(rule.get("category"))
+
+
+def checking_order(rules: list[dict]) -> list[dict]:
+    """Rules in the order they are tried: ones with an amount limit first, then the rest, each in list order."""
+    return sorted(rules, key=lambda r: not has_amount_limit(r))
+
+
+def patterns(rule: dict) -> list[str]:
+    """A rule's patterns: its pattern split on commas."""
+    return [p.strip().lower() for p in rule.get("pattern", "").split(",") if p.strip()]
+
+
+def has_amount_limit(rule: dict) -> bool:
+    return rule.get("min_amount") is not None or rule.get("max_amount") is not None
 
 
 def _rule_mask(rule: dict, rows: pd.DataFrame) -> pd.Series:
     description = rows["description"].fillna("").astype(str).str.strip().str.lower()
-    pattern = rule["pattern"].lower()
-    if rule["match"] == "exact":
-        mask = description == pattern
-    elif rule["match"] == "starts with":
-        mask = description.str.startswith(pattern)
-    else:
-        mask = description.str.contains(pattern, regex=False)
+    mask = pd.Series(False, index=rows.index)
+    for pattern in patterns(rule):
+        if rule["match"] == "exact":
+            mask |= description == pattern
+        elif rule["match"] == "starts with":
+            mask |= description.str.startswith(pattern)
+        else:
+            mask |= description.str.contains(pattern, regex=False)
+    if has_amount_limit(rule):
+        amount = pd.to_numeric(rows["amount"], errors="coerce").abs().round(2)
+        if rule["min_amount"] is not None:
+            mask &= amount >= rule["min_amount"] - 0.005
+        if rule["max_amount"] is not None:
+            mask &= amount <= rule["max_amount"] + 0.005
     if rule["company"]:
         mask &= rows["source"].fillna("").astype(str).str.lower() == rule["company"].lower()
     dates = pd.to_datetime(rows["transaction_date"])
@@ -197,8 +246,7 @@ def match_rules(rows: pd.DataFrame, rules: list[dict] | None) -> pd.Series:
     matched = pd.Series("", index=rows.index, dtype=object)
     if rows.empty:
         return matched
-    for rule in rules or []:
-        rule = clean_rule(rule)
+    for rule in checking_order([clean_rule(r) for r in rules or []]):
         if not is_usable(rule):
             continue
         open_rows = matched == ""

@@ -69,6 +69,15 @@ means Gas". Rules are saved in `data/rules.json` and applied every time you
 open the app, after every upload, and whenever you save a rule.
 
 * **Match** is `contains`, `starts with` or `exact`. Upper and lower case don't matter.
+* **Pattern** can hold several, separated by commas, to match any of them:
+  `verizon, vzwrlss`.
+* **Min amount** and **Max amount** limit a rule to amounts between them. Set
+  both to 19.99 to match exactly $19.99. Rules with an amount are checked
+  before rules without one, so "Verizon, 19.99 means Mom's Wifi" wins over
+  "Verizon means Phone".
+* **Your categories**: add your own Category choices on the tab. They are saved
+  in `data/rules.json`, so they stay off GitHub, and they show up on the master
+  sheet too.
 * **Company** limits a rule to one company, or `Any`.
 * **Start** and **End** limit a rule to transactions on or between those
   dates. Giving a rule an End date that has passed marks it **Retired**, and its
@@ -78,7 +87,9 @@ open the app, after every upload, and whenever you save a rule.
   row each time the price changes, for example 14.99 from 1/1/2024 and 17.99
   from 12/1/2025. The rule's status turns to `Price changed` and **Current
   price** shows the latest one. The same section lists every transaction the rule sets.
-* Rules are checked top to bottom and the first match wins.
+* Otherwise rules are checked top to bottom and the first match wins.
+* Every change on the tab (confirm, reject, save, add a category) has an
+  **Undo** button until your next change.
 * A Category you pick by hand on the master sheet always beats a rule. The
   master sheet's **Rule** column shows which rule set each Category.
 
@@ -102,7 +113,8 @@ repeat with the same description and a similar amount:
 Each one becomes a rule with Category **Subscription** right away, and shows
 up at the top of the Spending Rules tab to **Confirm** or **Reject**. Rejected
 ones (and found ones you delete) are remembered in `rules.json` and not
-suggested again, unless you click **Allow again**.
+suggested again. They are listed under **Rejected suggestions**, where
+**Restore** brings one back as a suggestion to check.
 
 Found rules have **Auto-track** ticked, so new statements keep their price
 history, End date and status up to date: a price increase is added, a stop
