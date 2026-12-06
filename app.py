@@ -18,7 +18,7 @@ from tracker.master import (
     save_edits,
 )
 from tracker.detect import refresh_subscriptions
-from tracker.rules import default_rules_path, load_rules
+from tracker.rules import default_rules_path, load_categories, load_rules
 from tracker.rules_tab import show_rules_tab
 from tracker.spending import match_credits_to_sales, spending_by_month, spending_by_year
 
@@ -116,7 +116,9 @@ with spending_tab:
     rule_names = {r["id"]: r["name"] or r["pattern"] for r in rules}
     master["Rule"] = master["Rule"].map(lambda rid: rule_names.get(rid, ""))
     category_choices = sorted(
-        (set(PRESET_CATEGORIES) | set(master["Category"].dropna()) | {r["category"] for r in rules}) - {""}
+        (set(PRESET_CATEGORIES) | set(load_categories(RULES_PATH)) | set(master["Category"].dropna())
+         | {r["category"] for r in rules}) - {""},
+        key=str.lower,
     )
     edited = st.data_editor(
         master,

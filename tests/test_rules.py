@@ -130,3 +130,46 @@ def test_add_price_records_increase():
     rule = add_price(rule, "2025-12-01", 17.99)
     assert rule["status"] == "Price changed"
     assert [e["amount"] for e in rule["price_history"]] == [14.99, 17.99]
+
+
+def test_amount_limits_several_patterns_and_specific_rules_first(tmp_path):
+    from tracker.rules import load_categories
+
+    raw_p, master_p, rules_p = tmp_path / "raw.csv", tmp_path / "master.csv", tmp_path / "rules.json"
+    save_rules(
+        [
+            {"id": "r_phone", "pattern": "verizon, vzwrlss", "category": "Phone"},
+            {"id": "r_wifi", "pattern": "verizon", "min_amount": 19.99, "max_amount": 19.99, "category": "Mom's Wifi"},
+        ],
+        rules_p,
+        categories=["Mom's Wifi", "Phone"],
+    )
+    bank = (
+        "Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance,Classification\n"
+        "4156,9/24/2025,,WDRL-POS VZWRLSS*APOCC V 899 HEATHROW,317.23,,Posted,1,BILLS\n"
+        "4156,1/24/2026,,Verizon,99.82,,Posted,1,BILLS\n"
+        "4156,2/10/2026,,Verizon,19.99,,Posted,1,BILLS\n"
+        "4156,3/10/2026,,VERIZON FIOS,25.00,,Posted,1,BILLS\n"
+    )
+    add_to_master(read_bank_csv(io.StringIO(bank)), raw_p, master_p)
+    m = pd.read_csv(master_p, keep_default_na=False)
+    got = dict(zip(m["Outgoing"].astype(float), m["Category"]))
+    assert got == {317.23: "Phone", 99.82: "Phone", 19.99: "Mom's Wifi", 25.0: "Phone"}
+    assert load_categories(rules_p) == ["Mom's Wifi", "Phone"]
+    # Saving rules again keeps the categories and the amounts.
+    save_rules(load_rules(rules_p), rules_p)
+    assert load_categories(rules_p) == ["Mom's Wifi", "Phone"]
+    assert load_rules(rules_p)[1]["min_amount"] == 19.99
+
+
+def test_min_only_amount_limit():
+    rows = pd.DataFrame(
+        {
+            "description": ["SHELL 1", "SHELL 2"],
+            "source": ["Bank Account"] * 2,
+            "transaction_date": ["2026-01-01"] * 2,
+            "amount": [-10.0, -60.0],
+        }
+    )
+    rules = [clean_rule({"id": "r_big", "pattern": "shell", "min_amount": 50, "category": "Road trip"})]
+    assert list(match_rules(rows, rules)) == ["", "r_big"]
