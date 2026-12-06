@@ -207,11 +207,13 @@ def load_ignored(path: Path) -> dict:
 
     "names": pairs of merchant names that only look alike, like ["EXON", "EXXON"].
     "rows": groups of rule ids that aren't duplicates, each a sorted list.
+    "overlaps": pairs of rule ids whose overlap is intended.
     """
     data = _read_file(path).get("ignored") or {}
     return {
         "names": [sorted(str(n).upper() for n in pair) for pair in data.get("names", []) if len(pair) == 2],
         "rows": [sorted(str(i) for i in group) for group in data.get("rows", []) if group],
+        "overlaps": [sorted(str(i) for i in pair) for pair in data.get("overlaps", []) if len(pair) == 2],
     }
 
 
@@ -222,6 +224,7 @@ def save_ignored(path: Path, ignored: dict) -> None:
     data["ignored"] = {
         "names": sorted({tuple(sorted(str(n).upper() for n in p)) for p in ignored.get("names", [])}),
         "rows": sorted({tuple(sorted(str(i) for i in g)) for g in ignored.get("rows", []) if g}),
+        "overlaps": sorted({tuple(sorted(str(i) for i in p)) for p in ignored.get("overlaps", []) if len(p) == 2}),
     }
     data["ignored"] = {k: [list(x) for x in v] for k, v in data["ignored"].items()}
     _write(path, data)

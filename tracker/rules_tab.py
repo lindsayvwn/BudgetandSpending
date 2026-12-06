@@ -40,14 +40,45 @@ def _as_date(value):
     return None if not value else date.fromisoformat(value)
 
 
-BASIC_COLUMNS = ["Merchant", "Pattern", "Category", "Matches"]
+BASIC_COLUMNS = ["Name", "Merchant", "Pattern", "Category", "Limits", "Matches"]
 # Shown with More options: every condition and the subscription details.
-MORE_COLUMNS = ["Merchant", "Category", "Name", "Match", "Pattern", "Classification", "Company", "Min amount",
+MORE_COLUMNS = ["Name", "Merchant", "Category", "Match", "Pattern", "Classification", "Company", "Min amount",
                 "Max amount", "Matches", "Confirmed", "Status", "Start", "End", "Current price", "Every", "Auto-track",
                 "Notes"]
 SORTS = ["Merchant A–Z", "Priority"]
-TABLE_COLUMNS = ["id", "Confirmed", "Name", "Match", "Pattern", "Classification", "Company", "Min amount", "Max amount",
+TABLE_COLUMNS = ["id", "Limits", "Confirmed", "Name", "Match", "Pattern", "Classification", "Company", "Min amount", "Max amount",
                  "Category", "Merchant", "Status", "Start", "End", "Current price", "Every", "Matches", "Auto-track", "Notes"]
+
+
+def _money(v: float) -> str:
+    return f"${v:,.2f}"
+
+
+def limits(rule: dict) -> str:
+    """The conditions besides the Description text, in a few words: "$14.99–$24.99 · Bank Account"."""
+    parts = []
+    low, high = rule.get("min_amount"), rule.get("max_amount")
+    if low is not None and high is not None:
+        parts.append(_money(low) if low == high else f"{_money(low)}–{_money(high)}")
+    elif low is not None:
+        parts.append(f"{_money(low)} or more")
+    elif high is not None:
+        parts.append(f"up to {_money(high)}")
+    if rule.get("match") and rule["match"] != "contains":
+        parts.append(rule["match"])
+    if rule.get("classification"):
+        parts.append(f"Classification {rule['classification']}")
+    if rule.get("company"):
+        parts.append(f"only {rule['company']}")
+    start, end = rule.get("start"), rule.get("end")
+    fmt = lambda d: f"{int(d[5:7])}/{int(d[8:10])}/{d[:4]}"
+    if start and end:
+        parts.append(f"{fmt(start)}–{fmt(end)}")
+    elif start:
+        parts.append(f"from {fmt(start)}")
+    elif end:
+        parts.append(f"until {fmt(end)}")
+    return " · ".join(parts)
 
 
 def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
@@ -70,6 +101,7 @@ def _rules_table(rules: list[dict], counts: dict[str, int]) -> pd.DataFrame:
             "Matches": counts.get(r["id"], 0),
             "Notes": r["notes"],
             "Every": r["frequency"],
+            "Limits": limits(r),
             "Confirmed": r["confirmed"],
             "Auto-track": r["track"],
         }
@@ -391,7 +423,7 @@ def _show_dismissed(rules: list[dict], rules_path: Path) -> None:
     """Warnings you marked Keep separate, each with Warn again."""
     ignored = load_ignored(rules_path)
     with st.expander("Kept separate"):
-        if not (ignored["names"] or ignored["rows"]):
+        if not (ignored["names"] or ignored["rows"] or ignored.get("overlaps")):
             st.caption("Nothing yet. Look-alike names and possible duplicates you mark Keep separate are listed here.")
             return
         st.caption("Warnings you dismissed. Warn again brings one back.")
@@ -402,6 +434,15 @@ def _show_dismissed(rules: list[dict], rules_path: Path) -> None:
             if cols[1].button("Warn again", key=f"unignore_names_{'_'.join(pair)}"):
                 _save_and_reload(rules, rules_path, f"You'll be warned about {pair[0]} and {pair[1]} again.",
                                  ignored={**ignored, "names": [p for p in ignored["names"] if p != pair]})
+        for pair in ignored.get("overlaps", []):
+            names = [by_id[i]["name"] or by_id[i]["pattern"] for i in pair if i in by_id]
+            if len(names) < 2:
+                continue
+            cols = st.columns([4, 1])
+            cols[0].write(f"Overlap of {names[0]} and {names[1]}")
+            if cols[1].button("Warn again", key=f"unignore_overlap_{'_'.join(pair)}"):
+                _save_and_reload(rules, rules_path, f"You'll be warned about {names[0]} and {names[1]} again.",
+                                 ignored={**ignored, "overlaps": [p for p in ignored["overlaps"] if p != pair]})
         for group in ignored["rows"]:
             names = [by_id[i]["merchant"] or by_id[i]["pattern"] for i in group if i in by_id]
             if not names:
@@ -483,6 +524,67 @@ def _show_duplicates(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rej
                                  ignored={**ignored, "rows": ignored["rows"] + [sorted(g)]})
 
 
+def _show_overlaps(raw: pd.DataFrame, rules: list[dict], rules_path: Path, rejected: list[str]) -> None:
+    """Rows that catch the same transactions. Only real conflicts warn, and each can be settled."""
+    overlaps = rule_overlaps(master_rows(raw), rules)
+    if not len(overlaps):
+        return
+    ignored = load_ignored(rules_path)
+    by_id = {r["id"]: r for r in rules}
+    pair = lambda o: sorted([o["Used id"], o["Other id"]])
+    intended = overlaps.apply(lambda o: bool(o["Same result"]) or bool(o["Exception"]) or pair(o) in ignored["overlaps"],
+                              axis=1)
+    conflicts = overlaps[~intended]
+    if len(conflicts):
+        st.warning(
+            f"{len(conflicts)} pair(s) of rows catch the same transactions but set a different Merchant or "
+            "Category, and only one is used. Settle each one under *Rows that overlap* below."
+        )
+    with st.expander("Rows that overlap", expanded=bool(len(conflicts))):
+        st.caption(
+            "When two rows match the same transaction and both set the Merchant (or both set the Category), only "
+            "one is used: rows with an amount limit first, then rows on the Description, then rows on Classification "
+            "alone. Within each group, the row higher in Priority order wins."
+        )
+        for n, (_, o) in enumerate(conflicts.iterrows()):
+            used, other = by_id[o["Used id"]], by_id[o["Other id"]]
+            cols = st.columns([5, 2])
+            sets = lambda r: ", ".join(x for x in (r["merchant"] and f"Merchant {r['merchant']}",
+                                                   r["category"] and f"Category {r['category']}") if x)
+            cols[0].markdown(
+                f"**{o['Used']}** (sets {sets(used)}) wins over **{o['Also matches']}** (sets {sets(other)}) "
+                f"on {o['Rows']} transaction(s), like *{o['Example']}*."
+            )
+            if cols[1].button("Intended", key=f"overlap_ok_{n}_{o['Used id']}_{o['Other id']}",
+                              help="That's how you want it. Stop warning about these two."):
+                _save_and_reload(rules, rules_path, f"Marked {o['Used']} over {o['Also matches']} as intended.",
+                                 ignored={**ignored, "overlaps": ignored["overlaps"] + [pair(o)]})
+            same_limits = (used["min_amount"], used["max_amount"]) == (other["min_amount"], other["max_amount"])
+            merchants_agree = not used["merchant"] or not other["merchant"] or used["merchant"] == other["merchant"]
+            if same_limits and merchants_agree:
+                for cat in dict.fromkeys(c for c in (used["category"], other["category"]) if c):
+                    if cols[1].button(f"Merge as {cat}", key=f"overlap_merge_{n}_{cat}_{o['Used id']}",
+                                      help="Make the two rows one, with this Category, keeping all texts and prices."):
+                        new, dropped = merge_rules(rules, [used["id"], other["id"]], category=cat)
+                        _save_and_reload(new, rules_path, f"Merged {o['Used']} and {o['Also matches']} as {cat}.",
+                                         rejected + dropped)
+        quiet = overlaps[intended]
+        if len(quiet):
+            st.caption("On purpose (no warning): an amount exception, the same result, or marked Intended.")
+            st.dataframe(
+                quiet.assign(Why=quiet.apply(lambda o: "Amount exception" if o["Exception"] else (
+                    "Same result" if o["Same result"] else "Marked intended"), axis=1))[
+                    ["Used", "Also matches", "Rows", "Example", "Why"]],
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "Used": st.column_config.TextColumn("Row used"),
+                    "Also matches": st.column_config.TextColumn("Row ignored for these transactions"),
+                    "Example": st.column_config.TextColumn("Example description", width="large"),
+                },
+            )
+
+
 def _counts(master: pd.DataFrame | None) -> dict[str, int]:
     """Transactions each rule sets the Category or the Merchant of."""
     if master is None:
@@ -559,12 +661,15 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
         width="stretch",
         num_rows="dynamic",
         column_order=MORE_COLUMNS if more else BASIC_COLUMNS,
-        disabled=["Current price", "Matches", "Every"],
+        disabled=["Current price", "Matches", "Every", "Limits"],
         column_config={
             "Merchant": st.column_config.TextColumn(
                 "Merchant", help="The business, like VERIZON. Kept in capitals. Leave blank for a Category-only rule."
             ),
-            "Name": st.column_config.TextColumn("Rule name", help="A label for the rule, like Hulu"),
+            "Name": st.column_config.TextColumn("Rule name", help="A label for the row, like Linda Wifi"),
+            "Limits": st.column_config.TextColumn(
+                "Only when", help="Amount, company, Classification or date limits. Change them with More options. "
+                "A row with an amount limit is an exception: it wins over rows without one."),
             "Match": st.column_config.SelectboxColumn(
                 "When Description…", options=MATCH_TYPES, default="contains", required=True
             ),
@@ -629,34 +734,7 @@ def show_rules_tab(raw: pd.DataFrame, rules: list[dict], rules_path: Path) -> No
                    "or Category: " + ", ".join(idle))
     with st.container():  # comes and goes; keeps what follows in place
         if master is not None:
-            overlaps = rule_overlaps(master_rows(raw), rules)
-            if len(overlaps):
-                differ = int((~overlaps["Same result"].astype(bool)).sum())
-                if differ:
-                    st.warning(
-                        f"{differ} pair(s) of rows catch the same transactions but set a different Merchant or "
-                        "Category. Only one is used per transaction. See *Rows that overlap* below."
-                    )
-                with st.expander(f"Rows that overlap ({len(overlaps)})", expanded=False):
-                    st.caption(
-                        "When two rows match the same transaction and both set the Merchant (or both set the "
-                        "Category), only one is used: rows with an amount limit first, then rows on the Description, "
-                        "then rows on Classification alone. Within each group, the row higher in Priority order wins. "
-                        "An overlap with the same result is harmless; otherwise make one more specific (an amount, a "
-                        "company or longer text) or delete it."
-                    )
-                    st.dataframe(
-                        overlaps,
-                        hide_index=True,
-                        width="stretch",
-                        column_config={
-                            "Used": st.column_config.TextColumn("Row used"),
-                            "Also matches": st.column_config.TextColumn("Row ignored for these transactions"),
-                            "Example": st.column_config.TextColumn("Example description", width="large"),
-                            "Same result": st.column_config.CheckboxColumn(
-                                help="Both set the same Merchant and Category"),
-                        },
-                    )
+            _show_overlaps(raw, rules, rules_path, rejected)
     new_rules = merge_filtered(rules, shown, _rules_from_table(edited, shown))
     if new_rules != rules:
         kept = {r["id"] for r in new_rules}

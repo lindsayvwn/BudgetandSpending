@@ -105,8 +105,11 @@ def needs_merchant(master: pd.DataFrame, not_merchants: list[str]) -> pd.DataFra
     """Rows without a merchant, grouped by the start of their description, biggest groups first.
 
     `master` is a build_master() sheet. Returns columns Pattern, Example, Count, Total, Suggested.
+    Moves between your own accounts (the Transfer column is filled) aren't a business, so they're left out.
     """
     missing = master[master["Merchant"].fillna("").astype(str) == ""]
+    if "Transfer" in missing.columns:
+        missing = missing[missing["Transfer"].fillna("").astype(str) == ""]
     if missing.empty:
         return pd.DataFrame(columns=["Pattern", "Example", "Count", "Total", "Suggested", "Not a merchant?"])
     blocked = [p.lower() for p in not_merchants if p.strip()]
@@ -153,6 +156,11 @@ def _plain(rule: dict) -> bool:
     """A rule that is only "Description contains X": no company, Classification, amount or dates."""
     return (rule["match"] == "contains" and bool(rule["pattern"]) and not rule["company"] and not rule["classification"]
             and not has_amount_limit(rule) and not rule["start"] and not rule["end"])
+
+
+def plain_merchant_names(rules: list[dict]) -> set[str]:
+    """Merchants with a plain row (Description contains, no company, amount or dates), which a new text joins."""
+    return {r["merchant"] for r in (clean_rule(r) for r in rules) if r["merchant"] and _plain(r)}
 
 
 def merchant_names_in(rules: list[dict]) -> list[str]:

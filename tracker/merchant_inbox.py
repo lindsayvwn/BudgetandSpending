@@ -15,7 +15,7 @@ import streamlit as st
 
 from .checks import merge_names, similar_names
 from .categories import merge_categories
-from .merchants import add_merchant_rule, merchant_names_in, merchants_in_category, needs_merchant
+from .merchants import add_merchant_rule, merchant_names_in, merchants_in_category, needs_merchant, plain_merchant_names
 
 ACTIONS = ["", "Save merchant", "Not a merchant"]
 MAX_GROUPS = 150
@@ -89,11 +89,19 @@ def show_needs_merchant(master: pd.DataFrame, rules: list[dict], not_merchants: 
         st.caption(f"Showing {len(shown)} of {len(groups)} groups. Clear the filter to see them all.")
     table = shown.head(MAX_GROUPS).copy()
     table["Merchant"] = table["Suggested"].where(~table["Not a merchant?"], "")
-    existing = set(merchant_names_in(rules))
-    table["Hint"] = [
-        "Check or transfer?" if odd else (f"Adds to {name}" if name.upper() in existing else "")
-        for odd, name in zip(table["Not a merchant?"], table["Merchant"])
-    ]
+    existing, plain = set(merchant_names_in(rules)), plain_merchant_names(rules)
+
+    def hint(odd: bool, name: str) -> str:
+        name = str(name or "").upper()
+        if odd:
+            return "Check or transfer?"
+        if name in plain:
+            return f"Adds to {name}"
+        if name in existing:  # its rows have a company, amount or date limit these don't fit
+            return f"New row for {name} (its row is limited)"
+        return ""
+
+    table["Hint"] = [hint(odd, name) for odd, name in zip(table["Not a merchant?"], table["Merchant"])]
     if st.session_state.get("merchants_prefill") == "all":
         table["Action"] = table["Not a merchant?"].map(lambda x: "Not a merchant" if x else "Save merchant")
     else:

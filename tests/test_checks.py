@@ -37,7 +37,8 @@ def test_rule_overlaps_show_which_rule_wins():
     ]
     got = rule_overlaps(ROWS, rules)
     assert got.to_dict("records") == [
-        {"Used": "Mom's wifi", "Also matches": "Phone", "Rows": 1, "Example": "VERIZON 19.99", "Same result": False}
+        {"Used": "Mom's wifi", "Also matches": "Phone", "Rows": 1, "Example": "VERIZON 19.99", "Same result": False,
+         "Exception": True, "Used id": "b", "Other id": "a"}  # an amount exception: on purpose
     ]
     assert len(rule_overlaps(ROWS, rules, only="c")) == 0
 
@@ -52,7 +53,7 @@ def test_merchant_rules_overlap_only_with_rules_that_set_a_merchant():
     got = rule_overlaps(ROWS, rules)
     assert got.to_dict("records") == [
         {"Used": "VERIZON", "Also matches": "VERIZON WIFI", "Rows": 1, "Example": "VERIZON WIRELESS",
-         "Same result": False}
+         "Same result": False, "Exception": False, "Used id": "v", "Other id": "w"}
     ]
 
 
